@@ -1,7 +1,7 @@
 name: Outside PR checks
+# This fork only runs it by hand: it serves the upstream project's PR and issue process.
 on:
-  pull_request_target:
-    types: [opened, edited, reopened, ready_for_review]
+  workflow_dispatch:
 
 permissions:
   contents: read

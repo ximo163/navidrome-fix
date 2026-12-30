@@ -1,8 +1,7 @@
 name: Add download link to PR
+# This fork only runs it by hand: it serves the upstream project's PR and issue process.
 on:
-  workflow_run:
-    workflows: ['Pipeline: Test, Lint, Build']
-    types: [completed]
+  workflow_dispatch:
 jobs:
   pr_comment:
     if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success'

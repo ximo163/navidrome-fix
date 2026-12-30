@@ -1,8 +1,7 @@
 name: 'Close stale issues and PRs'
+# This fork only runs it by hand: it serves the upstream project's PR and issue process.
 on:
   workflow_dispatch:
-  schedule:
-    - cron: '30 1 * * *'
 permissions:
   contents: read
 jobs:

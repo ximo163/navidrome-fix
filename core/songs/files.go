@@ -69,7 +69,7 @@ func freePath(path string) (string, error) {
 }
 
 func makeDir(dir string) error {
-	return writeError(os.MkdirAll(dir, 0755)) //nolint:gosec // music folders are shared with other programs
+	return writeError(os.MkdirAll(dir, os.ModePerm))
 }
 
 // moveFile moves src to dst, replacing it. It also works when they are on different disks.
@@ -106,7 +106,8 @@ func copyFile(src, dst string) error {
 	if err = errors.Join(err, out.Close()); err != nil {
 		return writeError(err)
 	}
-	if err := os.Chmod(out.Name(), 0644); err != nil { //nolint:gosec // as readable as the rest of the library
+	// Temporary files are private, but songs must be as readable as the original
+	if err := os.Chmod(out.Name(), info.Mode().Perm()); err != nil {
 		return writeError(err)
 	}
 	if err := os.Chtimes(out.Name(), info.ModTime(), info.ModTime()); err != nil {

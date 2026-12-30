@@ -509,8 +509,11 @@ func invalidateTrackArtwork(ctx context.Context, tx model.DataStore, trackIDs ..
 	}
 }
 
-// albumStillInUse reports whether an album keeps tracks other than the ones the entry is importing.
+// albumStillInUse reports whether an album keeps tracks after the entry is imported.
 func albumStillInUse(ctx context.Context, repo model.MediaFileRepository, albumID string, entry *folderEntry) (bool, error) {
+	if slices.ContainsFunc(entry.tracks, func(t model.MediaFile) bool { return t.AlbumID == albumID }) {
+		return true, nil
+	}
 	paths := slice.Map(entry.tracks, func(t model.MediaFile) string { return t.Path })
 	count, err := repo.CountAll(ctx, model.QueryOptions{Filters: sqlb.And{
 		sqlb.Eq{"media_file.album_id": albumID, "media_file.missing": false},

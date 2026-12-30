@@ -115,6 +115,15 @@ var _ = Describe("Service", func() {
 		return mf
 	}
 
+	// scanAll waits for the scan that a change started in the background, so it runs after it.
+	scanAll := func(full bool) {
+		GinkgoHelper()
+		Eventually(func() error {
+			_, err := scan.ScanAll(admin, full)
+			return err
+		}).WithTimeout(30 * time.Second).WithPolling(50 * time.Millisecond).Should(Succeed())
+	}
+
 	songsOf := func(ctx context.Context, filters ...sqlb.Sqlizer) model.MediaFiles {
 		GinkgoHelper()
 		cond := append(sqlb.And{sqlb.Eq{"media_file.missing": false}}, filters...)
@@ -234,8 +243,7 @@ var _ = Describe("Service", func() {
 			Expect(edited.Path).To(Equal("Artist/Album/new.mp3"))
 
 			// A full scan would undo a rename that the database does not know about
-			_, err = scan.ScanAll(admin, true)
-			Expect(err).ToNot(HaveOccurred())
+			scanAll(true)
 			mfs := songsOf(bob)
 			Expect(mfs).To(HaveLen(1))
 			Expect(mfs[0].ID).To(Equal(song.ID))
@@ -311,8 +319,7 @@ var _ = Describe("Service", func() {
 			Expect(filepath.Join(dataFs, "trash", "Music Library", "Artist", "Album", "a.mp3")).To(BeAnExistingFile())
 
 			// Scans must neither forget the song nor confuse it with another
-			_, err := scan.ScanAll(admin, true)
-			Expect(err).ToNot(HaveOccurred())
+			scanAll(true)
 
 			restored, err := service.Restore(admin, trashed().ID)
 			Expect(err).ToNot(HaveOccurred())
@@ -344,8 +351,7 @@ var _ = Describe("Service", func() {
 
 			// Removed behind the server's back, so the scanner looks for where the file went
 			Expect(os.Remove(song.AbsolutePath())).To(Succeed())
-			_, err = scan.ScanAll(admin, false)
-			Expect(err).ToNot(HaveOccurred())
+			scanAll(false)
 
 			mfs := songsOf(ana)
 			Expect(mfs).To(HaveLen(1))

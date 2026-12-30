@@ -18,7 +18,7 @@ import (
 	"github.com/navidrome/navidrome/utils/slice"
 )
 
-// A song counts as played at half its length, or at this position in a long one, as in ReportPlayback.
+// scrobbleAfterMs is when a long song counts as played, if that is before half its length, as in ReportPlayback.
 const scrobbleAfterMs = 240_000
 
 func (api *Router) addPlayStatsRoute(r chi.Router) {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"time"
 
 	"github.com/navidrome/navidrome/consts"
@@ -172,7 +173,7 @@ var _ = Describe("Labels and play statistics", func() {
 
 		It("limits the statistics to a period", func() {
 			var sum model.PlaySummary
-			get(ana, "/playstats?from="+jsonNumber(startedAt.Add(time.Hour).UnixMilli()), &sum)
+			get(ana, "/playstats?from="+strconv.FormatInt(startedAt.Add(time.Hour).UnixMilli(), 10), &sum)
 			Expect(sum.Plays).To(BeZero())
 		})
 
@@ -197,8 +198,3 @@ var _ = Describe("Labels and play statistics", func() {
 		})
 	})
 })
-
-func jsonNumber(n int64) string {
-	data, _ := json.Marshal(n)
-	return string(data)
-}

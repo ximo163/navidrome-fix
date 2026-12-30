@@ -158,13 +158,14 @@ func (r *libraryRepository) Put(ctx context.Context, l *model.Library, colsToUpd
 		return err
 	}
 
-	// Auto-assign all libraries to all admin users
+	// Auto-assign all shared libraries to all admin users. Admins see personal ones without these rows,
+	// and would keep seeing them after losing the role.
 	sql := Expr(`
 INSERT INTO user_library (user_id, library_id)
 SELECT u.id, l.id
 FROM user u
 CROSS JOIN library l
-WHERE u.is_admin = true
+WHERE u.is_admin = true AND l.owner_id IN ('', u.id)
 ON CONFLICT (user_id, library_id) DO NOTHING;`,
 	)
 	if _, err = r.executeSQL(ctx, sql); err != nil {

@@ -17,6 +17,7 @@ import (
 	"github.com/navidrome/navidrome/core/playlists"
 	"github.com/navidrome/navidrome/core/pluginauth"
 	"github.com/navidrome/navidrome/core/scrobbler"
+	"github.com/navidrome/navidrome/core/songs"
 	"github.com/navidrome/navidrome/core/sonic"
 	"github.com/navidrome/navidrome/db"
 	"github.com/navidrome/navidrome/model"
@@ -41,6 +42,7 @@ var allProviders = wire.NewSet(
 	jellyfin.NewDiscovery,
 	apiv1.New,
 	nativeapi.New,
+	songs.New,
 	public.New,
 	persistence.New,
 	lastfm.NewRouter,

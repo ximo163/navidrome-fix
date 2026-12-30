@@ -122,6 +122,7 @@ const (
 const (
 	DefaultUICoverArtSize     = 300
 	DefaultMaxImageUploadSize = "10MB"
+	DefaultMaxSongUploadSize  = "1GB"
 	DefaultMaxImageSize       = "20MB"
 )
 

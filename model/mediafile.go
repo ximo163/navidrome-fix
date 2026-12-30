@@ -535,6 +535,8 @@ type MediaFileRepository interface {
 	// GetCursorWithArtwork streams like GetCursor, hydrated, so callers that render images don't
 	// pay the scanner's per-row cost; it uses the same id pre-pass as the other cursors.
 	GetCursorWithArtwork(ctx context.Context, options ...QueryOptions) (MediaFileCursor, error)
+	// Move changes where the track's file is, keeping its ID and so everything that refers to it
+	Move(ctx context.Context, id string, folderID, path string) error
 	Delete(ctx context.Context, id string) error
 	DeleteMissing(ctx context.Context, ids []string) error
 	DeleteAllMissing(ctx context.Context) (int64, error)

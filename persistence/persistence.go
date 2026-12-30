@@ -40,6 +40,10 @@ type SQLStore struct {
 	artworkQueue func() model.ArtworkQueueRepository
 	grant        func() model.GrantRepository
 	userIdentity func() model.UserIdentityRepository
+	songUpload   func() model.SongUploadRepository
+	trash        func() model.TrashRepository
+	songLabel    func() model.SongLabelRepository
+	playEvent    func() model.PlayEventRepository
 }
 
 // newSQLStore builds repositories on first use, so a transaction store only pays for the ones its block
@@ -78,6 +82,10 @@ func newSQLStore(db sqlb.DBTX) *SQLStore {
 	s.artworkQueue = sync.OnceValue(func() model.ArtworkQueueRepository { return newArtworkQueueRepository(db) })
 	s.grant = sync.OnceValue(func() model.GrantRepository { return newGrantRepository(db) })
 	s.userIdentity = sync.OnceValue(func() model.UserIdentityRepository { return newUserIdentityRepository(db) })
+	s.songUpload = sync.OnceValue(func() model.SongUploadRepository { return newSongUploadRepository(db) })
+	s.trash = sync.OnceValue(func() model.TrashRepository { return newTrashRepository(db) })
+	s.songLabel = sync.OnceValue(func() model.SongLabelRepository { return newSongLabelRepository(db, s.mediaFile()) })
+	s.playEvent = sync.OnceValue(func() model.PlayEventRepository { return newPlayEventRepository(db) })
 	return s
 }
 
@@ -175,6 +183,22 @@ func (s *SQLStore) Grant() model.GrantRepository {
 
 func (s *SQLStore) UserIdentity() model.UserIdentityRepository {
 	return s.userIdentity()
+}
+
+func (s *SQLStore) SongUpload() model.SongUploadRepository {
+	return s.songUpload()
+}
+
+func (s *SQLStore) Trash() model.TrashRepository {
+	return s.trash()
+}
+
+func (s *SQLStore) SongLabel() model.SongLabelRepository {
+	return s.songLabel()
+}
+
+func (s *SQLStore) PlayEvent() model.PlayEventRepository {
+	return s.playEvent()
 }
 
 func scopeLabel(scope []string) string {

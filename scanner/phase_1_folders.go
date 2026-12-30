@@ -429,7 +429,7 @@ func (p *phaseFolders) persistFolder(ctx context.Context, tx model.DataStore, en
 
 	// Save all new/modified albums to DB. Their information will be incomplete, but they will be refreshed later
 	for i := range entry.albums {
-		err = p.persistAlbum(albumRepo, &entry.albums[i], albumIDMap)
+		err = p.persistAlbum(ctx, tx, entry, &entry.albums[i], albumIDMap)
 		if err != nil {
 			return err
 		}
@@ -499,29 +499,51 @@ func invalidateTrackArtwork(ctx context.Context, tx model.DataStore, trackIDs ..
 	}
 }
 
+// albumStillInUse reports whether an album keeps tracks after the entry is imported.
+func albumStillInUse(ctx context.Context, repo model.MediaFileRepository, albumID string, entry *folderEntry) (bool, error) {
+	if slices.ContainsFunc(entry.tracks, func(t model.MediaFile) bool { return t.AlbumID == albumID }) {
+		return true, nil
+	}
+	paths := slice.Map(entry.tracks, func(t model.MediaFile) string { return t.Path })
+	count, err := repo.CountAll(ctx, model.QueryOptions{Filters: sqlb.And{
+		sqlb.Eq{"media_file.album_id": albumID, "media_file.missing": false},
+		sqlb.Or{sqlb.NotEq{"media_file.folder_id": entry.id}, sqlb.NotEq{"media_file.path": paths}},
+	}})
+	return count > 0, err
+}
+
 // persistAlbum persists the given album to the database, and reassigns annotations from the previous album ID
-func (p *phaseFolders) persistAlbum(repo model.AlbumRepository, a *model.Album, idMap map[string]string) error {
+func (p *phaseFolders) persistAlbum(ctx context.Context, tx model.DataStore, entry *folderEntry, a *model.Album, idMap map[string]string) error {
+	repo := tx.Album()
 	prevID := idMap[a.ID]
-	log.Trace(p.ctx, "Persisting album", "album", a.Name, "albumArtist", a.AlbumArtist, "id", a.ID, "prevID", cmp.Or(prevID, "nil"))
-	if err := repo.Put(p.ctx, a); err != nil {
+	log.Trace(ctx, "Persisting album", "album", a.Name, "albumArtist", a.AlbumArtist, "id", a.ID, "prevID", cmp.Or(prevID, "nil"))
+	if err := repo.Put(ctx, a); err != nil {
 		return fmt.Errorf("persisting album %s: %w", a.ID, err)
 	}
 	if prevID == "" {
 		return nil
 	}
+	// Retagging one track must not move everybody's star and rating off an album that still exists
+	inUse, err := albumStillInUse(ctx, tx.MediaFile(), prevID, entry)
+	if err != nil {
+		return fmt.Errorf("checking previous album %s: %w", prevID, err)
+	}
+	if inUse {
+		return nil
+	}
 
 	// Reassign annotation from previous album to new album
-	log.Trace(p.ctx, "Reassigning album annotations", "from", prevID, "to", a.ID, "album", a.Name)
-	if err := repo.ReassignAnnotation(p.ctx, prevID, a.ID); err != nil {
-		log.Warn(p.ctx, "Scanner: Could not reassign annotations", "from", prevID, "to", a.ID, "album", a.Name, err)
+	log.Trace(ctx, "Reassigning album annotations", "from", prevID, "to", a.ID, "album", a.Name)
+	if err := repo.ReassignAnnotation(ctx, prevID, a.ID); err != nil {
+		log.Warn(ctx, "Scanner: Could not reassign annotations", "from", prevID, "to", a.ID, "album", a.Name, err)
 		p.state.sendWarning(fmt.Sprintf("Could not reassign annotations from %s to %s ('%s'): %v", prevID, a.ID, a.Name, err))
 	}
 
 	// Keep the recently-added timestamps from the previous instance of the album
-	if err := repo.CopyAttributes(p.ctx, prevID, a.ID, "created_at", "birth_time"); err != nil {
+	if err := repo.CopyAttributes(ctx, prevID, a.ID, "created_at", "birth_time"); err != nil {
 		// Silently ignore when the previous album is not found
 		if !errors.Is(err, model.ErrNotFound) {
-			log.Warn(p.ctx, "Scanner: Could not copy fields", "from", prevID, "to", a.ID, "album", a.Name, err)
+			log.Warn(ctx, "Scanner: Could not copy fields", "from", prevID, "to", a.ID, "album", a.Name, err)
 			p.state.sendWarning(fmt.Sprintf("Could not copy fields from %s to %s ('%s'): %v", prevID, a.ID, a.Name, err))
 		}
 	}

@@ -1,8 +1,7 @@
 name: POEditor import
+# This fork only runs it by hand: it serves the upstream project's PR and issue process.
 on:
   workflow_dispatch:
-  schedule:
-    - cron:  '0 10 * * *'
 jobs:
   update-translations:
     runs-on: ubuntu-latest

@@ -1,8 +1,7 @@
 name: Report coverage on PR
+# This fork only runs it by hand: it serves the upstream project's PR and issue process.
 on:
-  workflow_run:
-    workflows: ['Pipeline: Test, Lint, Build']
-    types: [completed]
+  workflow_dispatch:
 jobs:
   comment:
     name: Comment coverage report

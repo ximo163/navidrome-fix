@@ -429,17 +429,7 @@ func (p *phaseFolders) persistFolder(ctx context.Context, tx model.DataStore, en
 
 	// Save all new/modified albums to DB. Their information will be incomplete, but they will be refreshed later
 	for i := range entry.albums {
-		if prevID := albumIDMap[entry.albums[i].ID]; prevID != "" {
-			// Retagging one track must not move everybody's star and rating off an album that still exists
-			inUse, err := albumStillInUse(ctx, mfRepo, prevID, entry)
-			if err != nil {
-				return fmt.Errorf("checking previous album %s: %w", prevID, err)
-			}
-			if inUse {
-				delete(albumIDMap, entry.albums[i].ID)
-			}
-		}
-		err = p.persistAlbum(albumRepo, &entry.albums[i], albumIDMap)
+		err = p.persistAlbum(ctx, tx, entry, &entry.albums[i], albumIDMap)
 		if err != nil {
 			return err
 		}
@@ -523,13 +513,22 @@ func albumStillInUse(ctx context.Context, repo model.MediaFileRepository, albumI
 }
 
 // persistAlbum persists the given album to the database, and reassigns annotations from the previous album ID
-func (p *phaseFolders) persistAlbum(repo model.AlbumRepository, a *model.Album, idMap map[string]string) error {
+func (p *phaseFolders) persistAlbum(ctx context.Context, tx model.DataStore, entry *folderEntry, a *model.Album, idMap map[string]string) error {
+	repo := tx.Album()
 	prevID := idMap[a.ID]
 	log.Trace(p.ctx, "Persisting album", "album", a.Name, "albumArtist", a.AlbumArtist, "id", a.ID, "prevID", cmp.Or(prevID, "nil"))
 	if err := repo.Put(p.ctx, a); err != nil {
 		return fmt.Errorf("persisting album %s: %w", a.ID, err)
 	}
 	if prevID == "" {
+		return nil
+	}
+	// Retagging one track must not move everybody's star and rating off an album that still exists
+	inUse, err := albumStillInUse(ctx, tx.MediaFile(), prevID, entry)
+	if err != nil {
+		return fmt.Errorf("checking previous album %s: %w", prevID, err)
+	}
+	if inUse {
 		return nil
 	}
 

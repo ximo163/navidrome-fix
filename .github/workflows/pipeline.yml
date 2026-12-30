@@ -610,6 +610,8 @@ jobs:
 
   msi:
     name: Build Windows installers
+    # Packages carry a version, so they are only built for a version tag
+    if: startsWith(github.ref, 'refs/tags/v')
     needs: [build, git-version]
     runs-on: ubuntu-24.04
 
@@ -643,6 +645,8 @@ jobs:
 
   release:
     name: Package/Release
+    # Packages carry a version, so they are only built for a version tag
+    if: startsWith(github.ref, 'refs/tags/v')
     needs: [build, msi]
     runs-on: ubuntu-latest
     outputs:

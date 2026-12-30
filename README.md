@@ -14,7 +14,7 @@
 - 给歌曲加自己的标签
 - 播放分析：可能不喜欢的、反复听的、从没听完的、常跳过的
 
-规则、配置项和接口见 [docs/user-music.md](docs/user-music.md)。
+产品规则见 [specs/user-music.md](specs/user-music.md)，配置项、接口和实现见 [docs/user-music.md](docs/user-music.md)。
 
 ## 测试与构建
 

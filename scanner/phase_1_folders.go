@@ -516,8 +516,8 @@ func albumStillInUse(ctx context.Context, repo model.MediaFileRepository, albumI
 func (p *phaseFolders) persistAlbum(ctx context.Context, tx model.DataStore, entry *folderEntry, a *model.Album, idMap map[string]string) error {
 	repo := tx.Album()
 	prevID := idMap[a.ID]
-	log.Trace(p.ctx, "Persisting album", "album", a.Name, "albumArtist", a.AlbumArtist, "id", a.ID, "prevID", cmp.Or(prevID, "nil"))
-	if err := repo.Put(p.ctx, a); err != nil {
+	log.Trace(ctx, "Persisting album", "album", a.Name, "albumArtist", a.AlbumArtist, "id", a.ID, "prevID", cmp.Or(prevID, "nil"))
+	if err := repo.Put(ctx, a); err != nil {
 		return fmt.Errorf("persisting album %s: %w", a.ID, err)
 	}
 	if prevID == "" {
@@ -533,17 +533,17 @@ func (p *phaseFolders) persistAlbum(ctx context.Context, tx model.DataStore, ent
 	}
 
 	// Reassign annotation from previous album to new album
-	log.Trace(p.ctx, "Reassigning album annotations", "from", prevID, "to", a.ID, "album", a.Name)
-	if err := repo.ReassignAnnotation(p.ctx, prevID, a.ID); err != nil {
-		log.Warn(p.ctx, "Scanner: Could not reassign annotations", "from", prevID, "to", a.ID, "album", a.Name, err)
+	log.Trace(ctx, "Reassigning album annotations", "from", prevID, "to", a.ID, "album", a.Name)
+	if err := repo.ReassignAnnotation(ctx, prevID, a.ID); err != nil {
+		log.Warn(ctx, "Scanner: Could not reassign annotations", "from", prevID, "to", a.ID, "album", a.Name, err)
 		p.state.sendWarning(fmt.Sprintf("Could not reassign annotations from %s to %s ('%s'): %v", prevID, a.ID, a.Name, err))
 	}
 
 	// Keep the recently-added timestamps from the previous instance of the album
-	if err := repo.CopyAttributes(p.ctx, prevID, a.ID, "created_at", "birth_time"); err != nil {
+	if err := repo.CopyAttributes(ctx, prevID, a.ID, "created_at", "birth_time"); err != nil {
 		// Silently ignore when the previous album is not found
 		if !errors.Is(err, model.ErrNotFound) {
-			log.Warn(p.ctx, "Scanner: Could not copy fields", "from", prevID, "to", a.ID, "album", a.Name, err)
+			log.Warn(ctx, "Scanner: Could not copy fields", "from", prevID, "to", a.ID, "album", a.Name, err)
 			p.state.sendWarning(fmt.Sprintf("Could not copy fields from %s to %s ('%s'): %v", prevID, a.ID, a.Name, err))
 		}
 	}

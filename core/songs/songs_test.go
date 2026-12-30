@@ -219,6 +219,14 @@ var _ = Describe("Service", func() {
 			Expect(err).To(MatchError(model.ErrNotAuthorized))
 		})
 
+		It("keeps the songs of a deleted user away from the others", func() {
+			song := imported(upload(ana, "a.mp3", audio("One", "Artist", "Album"), true))
+			Expect(ds.User().Delete(admin, "ana")).To(Succeed())
+			_, err := service.Access(bob, song.ID)
+			Expect(err).To(MatchError(model.ErrNotFound))
+			Expect(service.Access(admin, song.ID)).To(Equal(songs.Access{CanEdit: true, CanDelete: true}))
+		})
+
 		It("lets users manage their personal songs, and hides them from others", func() {
 			song := imported(upload(ana, "a.mp3", audio("One", "Artist", "Album"), true))
 			Expect(service.Access(ana, song.ID)).To(Equal(songs.Access{CanEdit: true, CanDelete: true}))

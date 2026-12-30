@@ -34,7 +34,12 @@ type Library struct {
 	PIDTrack           string    `db:"pid_track" json:"pidTrack"`
 	ScannedPIDAlbum    string    `db:"scanned_pid_album" json:"-"`
 	ScannedPIDTrack    string    `db:"scanned_pid_track" json:"-"`
+	// OwnerID is the user a personal library belongs to, or empty for a shared library
+	OwnerID string `db:"owner_id" json:"ownerId,omitempty"`
 }
+
+// IsPersonal reports whether the library holds the private songs of one user.
+func (l Library) IsPersonal() bool { return l.OwnerID != "" }
 
 // PIDConfig holds the persistent ID specs used to compute track and album IDs.
 type PIDConfig struct {

@@ -73,6 +73,10 @@ type DataStore interface {
 	ArtworkQueue() ArtworkQueueRepository
 	Grant() GrantRepository
 	UserIdentity() UserIdentityRepository
+	SongUpload() SongUploadRepository
+	Trash() TrashRepository
+	SongLabel() SongLabelRepository
+	PlayEvent() PlayEventRepository
 
 	WithTx(block func(tx DataStore) error, scope ...string) error
 	WithTxImmediate(block func(tx DataStore) error, scope ...string) error

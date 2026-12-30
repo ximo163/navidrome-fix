@@ -157,11 +157,11 @@ func (r *userRepository) putUser(ctx context.Context, u *model.User, colsToUpdat
 
 // assignLibraries gives an admin every library, and a new regular user the default ones.
 func (r *userRepository) assignLibraries(ctx context.Context, u *model.User, isNewUser bool) error {
-	// Auto-assign all libraries to admin users in a single SQL operation
+	// Auto-assign all shared libraries to admin users in a single SQL operation
 	if u.IsAdmin {
 		sql := Expr(
-			"INSERT OR IGNORE INTO user_library (user_id, library_id) SELECT ?, id FROM library",
-			u.ID,
+			"INSERT OR IGNORE INTO user_library (user_id, library_id) SELECT ?, id FROM library WHERE owner_id IN ('', ?)",
+			u.ID, u.ID,
 		)
 		if _, err := r.executeSQL(ctx, sql); err != nil {
 			return fmt.Errorf("failed to assign all libraries to admin user: %w", err)

@@ -429,6 +429,16 @@ func (p *phaseFolders) persistFolder(ctx context.Context, tx model.DataStore, en
 
 	// Save all new/modified albums to DB. Their information will be incomplete, but they will be refreshed later
 	for i := range entry.albums {
+		if prevID := albumIDMap[entry.albums[i].ID]; prevID != "" {
+			// Retagging one track must not move everybody's star and rating off an album that still exists
+			inUse, err := albumStillInUse(ctx, mfRepo, prevID, entry)
+			if err != nil {
+				return fmt.Errorf("checking previous album %s: %w", prevID, err)
+			}
+			if inUse {
+				delete(albumIDMap, entry.albums[i].ID)
+			}
+		}
 		err = p.persistAlbum(albumRepo, &entry.albums[i], albumIDMap)
 		if err != nil {
 			return err
@@ -497,6 +507,16 @@ func invalidateTrackArtwork(ctx context.Context, tx model.DataStore, trackIDs ..
 	if err := tx.ArtworkQueue().RestartIfQueued(ctx, model.KindMediaFileArtwork, trackIDs...); err != nil {
 		log.Warn(ctx, "Scanner: could not restart queued media_file artwork", err)
 	}
+}
+
+// albumStillInUse reports whether an album keeps tracks other than the ones the entry is importing.
+func albumStillInUse(ctx context.Context, repo model.MediaFileRepository, albumID string, entry *folderEntry) (bool, error) {
+	paths := slice.Map(entry.tracks, func(t model.MediaFile) string { return t.Path })
+	count, err := repo.CountAll(ctx, model.QueryOptions{Filters: sqlb.And{
+		sqlb.Eq{"media_file.album_id": albumID, "media_file.missing": false},
+		sqlb.Or{sqlb.NotEq{"media_file.folder_id": entry.id}, sqlb.NotEq{"media_file.path": paths}},
+	}})
+	return count > 0, err
 }
 
 // persistAlbum persists the given album to the database, and reassigns annotations from the previous album ID

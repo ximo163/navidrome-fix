@@ -122,6 +122,7 @@ var mediaFileRestFilters = sync.OnceValue(func() map[string]filterFunc {
 		"missing":    booleanFilter,
 		"artists_id": mediaFileArtistFilter,
 		"library_id": libraryIdFilter,
+		"trashed":    trashedFilter,
 		"path":       startsWithFilter("media_file.path"),
 	}
 	for tag := range model.TagMappings() {
@@ -131,6 +132,13 @@ var mediaFileRestFilters = sync.OnceValue(func() map[string]filterFunc {
 	}
 	return filters
 })
+
+func trashedFilter(_ SQL, value any) Sqlizer {
+	if value == "false" {
+		return notInTrash()
+	}
+	return Expr("media_file.id in (select media_file_id from trash_item)")
+}
 
 func mediaFileArtistFilter(_ SQL, value any) Sqlizer {
 	return SongFilters.ByArtistIDs(restValues(value), model.RoleAlbumArtist, model.RoleArtist)
@@ -394,6 +402,14 @@ func (r *mediaFileRepository) FindByPaths(ctx context.Context, paths []string) (
 	return r.queryModels[dbMediaFile](ctx, r.applyLibraryFilter(ctx, sel))
 }
 
+func (r *mediaFileRepository) Move(ctx context.Context, id string, folderID, path string) error {
+	n, err := r.executeSQL(ctx, Update(r.tableName).Set("folder_id", folderID).Set("path", path).Where(Eq{"id": id}))
+	if err == nil && n == 0 {
+		return model.ErrNotFound
+	}
+	return err
+}
+
 func (r *mediaFileRepository) Delete(ctx context.Context, id string) error {
 	return r.delete(ctx, Eq{"id": id})
 }
@@ -408,6 +424,13 @@ func (r *mediaFileRepository) ReassignReferences(ctx context.Context, prevID, ne
 	upd := Update("playlist_tracks").Set("media_file_id", newID).Where(Eq{"media_file_id": prevID})
 	if _, err := r.executeSQL(ctx, upd); err != nil {
 		return fmt.Errorf("reassigning playlist tracks: %w", err)
+	}
+	for _, table := range []SQL{"song_label", "play_event", "song_upload"} {
+		// OR IGNORE: song_label is unique on (user_id, name, media_file_id)
+		refs := Expr("update or ignore "+table+" set media_file_id = ? where media_file_id = ?", newID, prevID)
+		if _, err := r.executeSQL(ctx, refs); err != nil {
+			return fmt.Errorf("reassigning %s: %w", table, err)
+		}
 	}
 	upd = Update("scrobbles").Set("media_file_id", newID).Where(Eq{"media_file_id": prevID})
 	if _, err := r.executeSQL(ctx, upd); err != nil {
@@ -426,7 +449,7 @@ func (r *mediaFileRepository) DeleteAllMissing(ctx context.Context) (int64, erro
 	if !user.IsAdmin {
 		return 0, rest.ErrPermissionDenied
 	}
-	del := Delete(r.tableName).Where(Eq{"missing": true})
+	del := Delete(r.tableName).Where(And{Eq{"missing": true}, notInTrash()})
 	return r.executeSQL(ctx, del)
 }
 
@@ -439,6 +462,7 @@ func (r *mediaFileRepository) DeleteMissing(ctx context.Context, ids []string) e
 		And{
 			Eq{"missing": true},
 			Eq{"id": ids},
+			notInTrash(),
 		},
 	)
 }
@@ -487,10 +511,12 @@ func (r *mediaFileRepository) GetMissingAndMatching(ctx context.Context, libId i
 		Where(And{
 			Eq{"media_file.missing": true},
 			Eq{"library_id": libId},
+			notInTrash(),
 		})
 	sel := r.newSelect(ctx).Columns("media_file.*", "library.path as library_path", "library.name as library_name").
 		LeftJoin("library on media_file.library_id = library.id").
 		Where(Expr("pid in (?)", subQ)).
+		Where(notInTrash()).
 		Where(Or{
 			Eq{"missing": true},
 			Expr("media_file.created_at > library.last_scan_started_at"),
@@ -511,6 +537,7 @@ func (r *mediaFileRepository) FindRecentFilesByMBZTrackID(ctx context.Context, m
 			Eq{"media_file.suffix": missing.Suffix},
 			Gt{"media_file.created_at": since},
 			Eq{"media_file.missing": false},
+			betweenSharedLibraries(missing.LibraryID),
 		}).OrderBy("media_file.created_at DESC")
 
 	return r.queryModels[dbMediaFile](ctx, sel)
@@ -538,7 +565,17 @@ func recentFilesByPropertiesQuery(missing model.MediaFile, since time.Time) Sele
 			Eq{"media_file.mbz_release_track_id": ""}, // Exclude files with MBZ Track ID
 			Gt{"media_file.created_at": since},
 			Eq{"media_file.missing": false},
+			betweenSharedLibraries(missing.LibraryID),
 		}).OrderBy("media_file.created_at DESC")
+}
+
+// betweenSharedLibraries keeps personal libraries out of cross-library move detection: everybody's stars on a
+// song that went missing would otherwise follow it into one user's private copy, where the others cannot see it.
+func betweenSharedLibraries(fromLibraryID int) Sqlizer {
+	return And{
+		Eq{"library.owner_id": ""},
+		Expr("not exists (select 1 from library l where l.id = ? and l.owner_id <> '')", fromLibraryID),
+	}
 }
 
 var mediaFileSearchConfig = searchConfig{

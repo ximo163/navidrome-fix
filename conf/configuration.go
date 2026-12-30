@@ -136,6 +136,9 @@ type Options struct {
 	EnableScrobbleHistory           bool
 	Tags                            map[string]TagConf `json:",omitempty"`
 	Agents                          string
+	Upload                          uploadOptions    `json:",omitzero"`
+	Trash                           trashOptions     `json:",omitzero"`
+	PlayStats                       playStatsOptions `json:",omitzero"`
 
 	// DevFlags. These are used to enable/disable debugging and incomplete features
 	DevLogLevels                      map[string]string `json:",omitempty"`
@@ -187,6 +190,24 @@ type scannerOptions struct {
 	IgnoreDotFolders      bool     // Whether to ignore folders whose name starts with a dot when scanning
 	RespectNoMedia        bool     // Whether to skip folders (and their subfolders) containing a .nomedia file
 	PurgeMissing          string   // Values: "never", "always", "full"
+}
+
+type uploadOptions struct {
+	Enabled         bool
+	MaxFileSize     string
+	PublicLibraryID int // Library that receives shared uploads when the client does not choose one
+	PersonalFolder  Dir // Holds one library folder per user. Defaults to "personal" in DataFolder
+}
+
+type trashOptions struct {
+	Folder Dir // Defaults to "trash" in DataFolder
+}
+
+type playStatsOptions struct {
+	CompletedPercent   int // How much of a song must be played to count as listened to the end
+	DislikeMinSkips    int
+	DislikeSkipPercent int
+	RepeatMinPlays     int
 }
 
 type transcodingOptions struct {
@@ -414,6 +435,7 @@ func Load(noConfigDump bool) {
 			consts.RecentlyAddedByScan, consts.RecentlyAddedByBirth, consts.RecentlyAddedByModTime),
 		validateByteSize("MaxImageUploadSize", s.MaxImageUploadSize),
 		validateByteSize("MaxImageSize", s.MaxImageSize),
+		validateByteSize("Upload.MaxFileSize", s.Upload.MaxFileSize),
 		validateURL("ExtAuth.LogoutURL", s.ExtAuth.LogoutURL),
 		s.validateClientIPHeader,
 	)
@@ -464,6 +486,13 @@ func (s *Options) setDefaultPaths() {
 		} else {
 			s.Plugins.Folder = NewDirWithPerm(s.Plugins.Folder.String(), 0700)
 		}
+	}
+
+	if s.Upload.PersonalFolder.String() == "" {
+		s.Upload.PersonalFolder = NewDir(filepath.Join(s.DataFolder.String(), "personal"))
+	}
+	if s.Trash.Folder.String() == "" {
+		s.Trash.Folder = NewDir(filepath.Join(s.DataFolder.String(), "trash"))
 	}
 
 	if s.DbPath == "" {
@@ -1181,6 +1210,15 @@ func setViperDefaults() {
 	viper.SetDefault("enableartworkupload", true)
 	viper.SetDefault("maximageuploadsize", consts.DefaultMaxImageUploadSize)
 	viper.SetDefault("maximagesize", consts.DefaultMaxImageSize)
+	viper.SetDefault("upload.enabled", true)
+	viper.SetDefault("upload.maxfilesize", consts.DefaultMaxSongUploadSize)
+	viper.SetDefault("upload.publiclibraryid", 1)
+	viper.SetDefault("upload.personalfolder", "")
+	viper.SetDefault("trash.folder", "")
+	viper.SetDefault("playstats.completedpercent", 90)
+	viper.SetDefault("playstats.dislikeminskips", 3)
+	viper.SetDefault("playstats.dislikeskippercent", 60)
+	viper.SetDefault("playstats.repeatminplays", 3)
 	viper.SetDefault("enablesharing", true)
 	viper.SetDefault("shareurl", "")
 	viper.SetDefault("defaultshareexpiration", consts.DefaultShareExpiration)

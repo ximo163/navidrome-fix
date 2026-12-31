@@ -302,35 +302,42 @@ func (s *service) Delete(ctx context.Context, libraryID int, paths []string) err
 		if err != nil {
 			return err
 		}
-		if info, err := os.Lstat(l.abs(item.from)); err != nil {
+		info, err := os.Lstat(l.abs(item.from))
+		if err != nil {
 			return notFound(err)
-		} else if item.isDir && !info.IsDir() {
+		}
+		if item.isDir && !info.IsDir() {
 			return fmt.Errorf("%w: %q is a link to another folder", model.ErrValidation, item.from)
 		}
 		items = append(items, *item)
 	}
 	for _, item := range topmost(items) {
-		var songs model.MediaFiles
-		if item.song != nil {
-			songs = model.MediaFiles{*item.song}
-		} else if item.isDir {
-			if songs, err = s.songsBelow(ctx, l.lib.ID, item.from); err != nil {
-				return err
-			}
-			songs = slices.DeleteFunc(songs, func(mf model.MediaFile) bool { return mf.Missing })
-		}
-		if err := s.MoveToTrash(ctx, slice.Map(songs, func(mf model.MediaFile) string { return mf.ID })...); err != nil {
-			return err
-		}
-		if item.song == nil {
-			if err := s.trashOtherFiles(l, item.from); err != nil {
-				return fmt.Errorf("moving %q to the trash: %w", item.from, err)
-			}
-		}
-		if item.isDir {
-			s.importer.scan(ctx, model.ScanTarget{LibraryID: l.lib.ID, FolderPath: item.from}, nil)
+		if err := s.deleteItem(ctx, l, item); err != nil {
+			return fmt.Errorf("moving %q to the trash: %w", item.from, err)
 		}
 	}
+	return nil
+}
+
+func (s *service) deleteItem(ctx context.Context, l *libraryFiles, item relocation) error {
+	if item.song != nil {
+		return s.MoveToTrash(ctx, item.song.ID)
+	}
+	if !item.isDir {
+		return s.trashOtherFiles(l, item.from)
+	}
+	songs, err := s.songsBelow(ctx, l.lib.ID, item.from)
+	if err != nil {
+		return err
+	}
+	songs = slices.DeleteFunc(songs, func(mf model.MediaFile) bool { return mf.Missing })
+	if err := s.MoveToTrash(ctx, slice.Map(songs, func(mf model.MediaFile) string { return mf.ID })...); err != nil {
+		return err
+	}
+	if err := s.trashOtherFiles(l, item.from); err != nil {
+		return err
+	}
+	s.importer.scan(ctx, model.ScanTarget{LibraryID: l.lib.ID, FolderPath: item.from}, nil)
 	return nil
 }
 

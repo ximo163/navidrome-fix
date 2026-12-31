@@ -121,10 +121,15 @@ var renamedFrames = map[string]string{
 	"TYER": "TDRC", "TDAT": "TDRC", "TIME": "TDRC", "TORY": "TDOR", "IPLS": "TIPL",
 }
 
-// readID3Frames lists the frames of the ID3v2 tag at the start of the file, if there is one. It does not
-// rely on the tag library, which silently drops the frames it does not support. The values are only
-// filled for binary frames: the tag library reads the others, and may encode the same text differently.
-func readID3Frames(path string) (map[string][]string, error) {
+// id3Tag is the ID3v2 tag at the start of a file, without its header.
+type id3Tag struct {
+	version byte
+	unsync  bool
+	data    []byte
+}
+
+// readID3Tag returns nil if the file does not start with an ID3v2 tag.
+func readID3Tag(path string) (*id3Tag, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -137,50 +142,74 @@ func readID3Frames(path string) (map[string][]string, error) {
 	if !bytes.HasPrefix(head, []byte("ID3")) {
 		return nil, nil
 	}
-	version, flags := head[3], head[5]
-	if version != 3 && version != 4 {
-		return nil, fmt.Errorf("%w: ID3v2.%d is too old", ErrUnsafeEdit, version)
+	tag := &id3Tag{version: head[3], unsync: head[5]&0x80 != 0, data: make([]byte, syncsafe(head[6:]))}
+	if tag.version != 3 && tag.version != 4 {
+		return nil, fmt.Errorf("%w: ID3v2.%d is too old", ErrUnsafeEdit, tag.version)
 	}
-	if flags&0x40 != 0 {
+	if head[5]&0x40 != 0 {
 		return nil, fmt.Errorf("%w: extended ID3v2 header", ErrUnsafeEdit)
 	}
-	data := make([]byte, syncsafe(head[6:]))
-	if _, err := io.ReadFull(f, data); err != nil {
+	if _, err := io.ReadFull(f, tag.data); err != nil {
 		return nil, errors.Join(ErrUnsafeEdit, err)
 	}
-	unsync := flags&0x80 != 0
-	if unsync && version == 3 {
-		data = resync(data)
+	if tag.unsync && tag.version == 3 {
+		tag.data = resync(tag.data)
 	}
+	return tag, nil
+}
 
+// next takes one frame off the tag. The id is empty after the last one.
+func (t *id3Tag) next() (id string, payload []byte, err error) {
+	if len(t.data) < 10 || t.data[0] == 0 {
+		return "", nil, nil
+	}
+	head := t.data[:10]
+	size := int(binary.BigEndian.Uint32(head[4:]))
+	if t.version == 4 {
+		size = syncsafe(head[4:])
+	}
+	if size > len(t.data)-10 {
+		return "", nil, fmt.Errorf("%w: damaged ID3v2 tag", ErrUnsafeEdit)
+	}
+	payload = t.data[10 : 10+size]
+	t.data = t.data[10+size:]
+	if t.version == 4 {
+		if head[9]&0x01 != 0 && len(payload) >= 4 {
+			payload = payload[4:] // data length
+		}
+		if t.unsync || head[9]&0x02 != 0 {
+			payload = resync(payload)
+		}
+	}
+	return string(head[:4]), payload, nil
+}
+
+// readID3Frames lists the frames of the ID3v2 tag at the start of the file, if there is one. It does not
+// rely on the tag library, which silently drops the frames it does not support. The values are only
+// filled for binary frames: the tag library reads the others, and may encode the same text differently.
+func readID3Frames(path string) (map[string][]string, error) {
+	tag, err := readID3Tag(path)
+	if err != nil || tag == nil {
+		return nil, err
+	}
 	frames := map[string][]string{}
-	for len(data) >= 10 && data[0] != 0 {
-		id := string(data[:4])
-		size := int(binary.BigEndian.Uint32(data[4:]))
-		if version == 4 {
-			size = syncsafe(data[4:])
+	for {
+		id, payload, err := tag.next()
+		if err != nil {
+			return nil, err
 		}
-		format := data[9]
-		if size > len(data)-10 {
-			return nil, fmt.Errorf("%w: damaged ID3v2 tag", ErrUnsafeEdit)
+		if id == "" {
+			return frames, nil
 		}
-		payload := data[10 : 10+size]
-		data = data[10+size:]
 		// The tag library finds user text by its description. TSIZ is the size of the audio, which is not lost
-		if size == 0 || id == "TXXX" || id == "TSIZ" {
+		if len(payload) == 0 || id == "TXXX" || id == "TSIZ" {
 			continue
 		}
 		value := ""
 		if isBinaryFrame(id) {
-			if version == 4 && format&0x01 != 0 && len(payload) >= 4 {
-				payload = payload[4:] // data length
-			}
-			if version == 4 && (unsync || format&0x02 != 0) {
-				payload = resync(payload)
-			}
 			value = string(payload)
 		}
-		if name, ok := renamedFrames[id]; ok && version == 3 {
+		if name, ok := renamedFrames[id]; ok && tag.version == 3 {
 			if len(frames[name]) > 0 {
 				continue // several old frames become a single one
 			}
@@ -188,7 +217,6 @@ func readID3Frames(path string) (map[string][]string, error) {
 		}
 		frames[id] = append(frames[id], value)
 	}
-	return frames, nil
 }
 
 func isBinaryFrame(id string) bool {

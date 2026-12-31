@@ -183,30 +183,36 @@ func (s *service) Browse(ctx context.Context, libraryID int, folder string) (*Fo
 		if scanner.IsHidden(file.Name(), info.IsDir()) || slices.Contains(l.reserved, p) {
 			continue
 		}
-		entry := FileEntry{Name: file.Name(), Path: p, Kind: FileKindOther, Size: info.Size(), ModifiedAt: info.ModTime(),
-			CanEdit: l.canManage, CanDelete: l.canManage}
-		switch {
-		case info.IsDir():
-			entry.Kind, entry.Size = FileKindFolder, 0
-		case model.IsAudioFile(file.Name()):
-			entry.Kind = FileKindSong
-			if song, ok := songs[p]; ok {
-				entry.Song = hidePath(ctx, song.MediaFile)
-				entry.CanEdit = l.canManage || song.uploaded
-			}
+		entry := l.entry(p, file.Name(), info)
+		if song, ok := songs[p]; ok && entry.Kind == FileKindSong {
+			entry.Song = hidePath(ctx, song.MediaFile)
+			entry.CanEdit = l.canManage || song.uploaded
 		}
 		res.Entries = append(res.Entries, entry)
 	}
-	slices.SortStableFunc(res.Entries, func(a, b FileEntry) int {
-		if (a.Kind == FileKindFolder) != (b.Kind == FileKindFolder) {
-			if a.Kind == FileKindFolder {
-				return -1
-			}
-			return 1
-		}
-		return cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
-	})
+	slices.SortStableFunc(res.Entries, foldersFirst)
 	return res, nil
+}
+
+func (l *libraryFiles) entry(p, name string, info fs.FileInfo) FileEntry {
+	entry := FileEntry{Name: name, Path: p, Kind: FileKindOther, Size: info.Size(), ModifiedAt: info.ModTime(),
+		CanEdit: l.canManage, CanDelete: l.canManage}
+	if info.IsDir() {
+		entry.Kind, entry.Size = FileKindFolder, 0
+	} else if model.IsAudioFile(name) {
+		entry.Kind = FileKindSong
+	}
+	return entry
+}
+
+func foldersFirst(a, b FileEntry) int {
+	if (a.Kind == FileKindFolder) != (b.Kind == FileKindFolder) {
+		if a.Kind == FileKindFolder {
+			return -1
+		}
+		return 1
+	}
+	return cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
 }
 
 type listedSong struct {

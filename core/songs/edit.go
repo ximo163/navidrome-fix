@@ -67,6 +67,20 @@ func (s *service) Edit(ctx context.Context, songID string, edit Edit) (*model.Me
 	return s.reload(ctx, songID)
 }
 
+// numberTag keeps the total of a current value such as "3/12".
+func numberTag(value int, current []string) []string {
+	if value <= 0 {
+		return nil
+	}
+	text := strconv.Itoa(value)
+	if len(current) == 1 {
+		if _, total, ok := strings.Cut(current[0], "/"); ok {
+			text += "/" + total
+		}
+	}
+	return []string{text}
+}
+
 func (s *service) editFile(ctx context.Context, lib *model.Library, root string, mf *model.MediaFile, edit Edit) error {
 	s.files.Lock()
 	defer s.files.Unlock()
@@ -254,17 +268,7 @@ func (e Edit) tags(current map[string][]string) map[string][]string {
 		if value == nil {
 			return
 		}
-		var values []string
-		if *value > 0 {
-			values = []string{strconv.Itoa(*value)}
-			// Keep the total of "3/12"
-			if len(current[name]) == 1 {
-				if _, total, ok := strings.Cut(current[name][0], "/"); ok {
-					values[0] += "/" + total
-				}
-			}
-		}
-		change(name, values)
+		change(name, numberTag(*value, current[name]))
 	}
 	set(e.Title, taglib.Title, taglib.TitleSort)
 	set(e.Artist, taglib.Artist, taglib.Artists, taglib.ArtistSort, taglib.MusicBrainzArtistID)

@@ -136,45 +136,56 @@ func skipID3v2(r io.ReaderAt, size int64) (int64, error) {
 func skipTrailingTags(r io.ReaderAt, start, size int64) (int64, error) {
 	end := size
 	for {
-		prev := end
-		if end-start >= 128 {
-			tag, err := read(r, size, end-128, 3)
-			if err != nil {
-				return 0, err
-			}
-			if bytes.Equal(tag, []byte("TAG")) {
-				end -= 128
-			}
+		length, err := trailingTagSize(r, start, end)
+		if err != nil {
+			return 0, err
 		}
-		if end-start >= 32 {
-			foot, err := read(r, size, end-32, 32)
-			if err != nil {
-				return 0, err
-			}
-			if bytes.HasPrefix(foot, []byte("APETAGEX")) {
-				length := int64(binary.LittleEndian.Uint32(foot[12:])) // includes the footer
-				if binary.LittleEndian.Uint32(foot[20:])&(1<<31) != 0 {
-					length += 32 // header
-				}
-				if length < 32 {
-					return 0, errLayout
-				}
-				end -= length
-			} else if bytes.HasSuffix(foot, []byte("LYRICS200")) {
-				var length int64
-				if _, err := fmt.Sscanf(string(foot[17:23]), "%06d", &length); err != nil {
-					return 0, errLayout
-				}
-				end -= length + 15 // its size field and end marker
-			}
+		if length == 0 {
+			return end, nil
 		}
+		end -= length
 		if end <= start {
 			return 0, errLayout
 		}
-		if end == prev {
-			return end, nil
+	}
+}
+
+// trailingTagSize returns the size of the tag that ends at end, or zero if there is none.
+func trailingTagSize(r io.ReaderAt, start, end int64) (int64, error) {
+	if end-start >= 128 {
+		tag, err := read(r, end, end-128, 3)
+		if err != nil {
+			return 0, err
+		}
+		if bytes.Equal(tag, []byte("TAG")) {
+			return 128, nil
 		}
 	}
+	if end-start < 32 {
+		return 0, nil
+	}
+	foot, err := read(r, end, end-32, 32)
+	if err != nil {
+		return 0, err
+	}
+	switch {
+	case bytes.HasPrefix(foot, []byte("APETAGEX")):
+		length := int64(binary.LittleEndian.Uint32(foot[12:])) // includes the footer
+		if length < 32 {
+			return 0, errLayout
+		}
+		if binary.LittleEndian.Uint32(foot[20:])&(1<<31) != 0 {
+			length += 32 // header
+		}
+		return length, nil
+	case bytes.HasSuffix(foot, []byte("LYRICS200")):
+		var length int64
+		if _, err := fmt.Sscanf(string(foot[17:23]), "%06d", &length); err != nil {
+			return 0, errLayout
+		}
+		return length + 15, nil // its size field and end marker
+	}
+	return 0, nil
 }
 
 func hashFLAC(h hash.Hash, r io.ReaderAt, start, size int64) error {
@@ -285,52 +296,82 @@ func hashASF(h hash.Hash, r io.ReaderAt, size int64) error {
 // hashOgg reads the packets after the header ones. It skips the page headers, because a tag that needs
 // more pages renumbers all the pages after it.
 func hashOgg(h hash.Hash, r io.ReaderAt, start, size int64) error {
-	var serial []byte
-	var first []byte // start of the first packet, which names the codec
-	headers, packets := -1, 0
+	packets := oggPackets{hash: h}
 	in := io.NewSectionReader(r, start, size-start)
-	page := make([]byte, 27)
+	var serial []byte
 	for {
-		if _, err := io.ReadFull(in, page); err != nil {
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			return layoutError(err)
+		page, segments, err := readOggPage(in)
+		if errors.Is(err, io.EOF) {
+			break
 		}
-		if !bytes.HasPrefix(page, []byte("OggS")) {
-			return errLayout
+		if err != nil {
+			return err
 		}
 		if serial == nil {
-			serial = bytes.Clone(page[14:18])
+			serial = page[14:18]
 		} else if !bytes.Equal(serial, page[14:18]) {
 			return errLayout // several streams
 		}
-		segments := make([]byte, page[26])
-		if _, err := io.ReadFull(in, segments); err != nil {
-			return layoutError(err)
-		}
-		for _, length := range segments {
-			segment := make([]byte, length)
-			if _, err := io.ReadFull(in, segment); err != nil {
-				return layoutError(err)
-			}
-			if packets == 0 {
-				first = append(first, segment...)
-			} else if packets >= headers {
-				h.Write(segment)
-			}
-			if length < 255 {
-				packets++
-				if packets == 1 {
-					if headers = oggHeaders(first); headers == 0 {
-						return errLayout
-					}
-				}
+		for _, segment := range segments {
+			if err := packets.add(segment); err != nil {
+				return err
 			}
 		}
 	}
-	if headers < 0 || packets <= headers {
+	if packets.count == 0 || packets.count <= packets.headers {
 		return errLayout
+	}
+	return nil
+}
+
+// readOggPage returns the header and the segments of the next page, and io.EOF if there is none.
+func readOggPage(in io.Reader) ([]byte, [][]byte, error) {
+	page := make([]byte, 27)
+	if _, err := io.ReadFull(in, page); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil, nil, io.EOF
+		}
+		return nil, nil, layoutError(err)
+	}
+	if !bytes.HasPrefix(page, []byte("OggS")) {
+		return nil, nil, errLayout
+	}
+	lengths := make([]byte, page[26])
+	if _, err := io.ReadFull(in, lengths); err != nil {
+		return nil, nil, layoutError(err)
+	}
+	segments := make([][]byte, len(lengths))
+	for i, length := range lengths {
+		segments[i] = make([]byte, length)
+		if _, err := io.ReadFull(in, segments[i]); err != nil {
+			return nil, nil, layoutError(err)
+		}
+	}
+	return page, segments, nil
+}
+
+// oggPackets puts segments together into packets, and hashes those with audio.
+type oggPackets struct {
+	hash    hash.Hash
+	first   []byte // the first packet, which names the codec
+	headers int    // how many packets come before the audio
+	count   int    // complete packets
+}
+
+func (p *oggPackets) add(segment []byte) error {
+	if p.count == 0 {
+		p.first = append(p.first, segment...)
+	} else if p.count >= p.headers {
+		p.hash.Write(segment)
+	}
+	if len(segment) == 255 {
+		return nil // The packet goes on
+	}
+	p.count++
+	if p.count == 1 {
+		if p.headers = oggHeaders(p.first); p.headers == 0 {
+			return errLayout
+		}
 	}
 	return nil
 }

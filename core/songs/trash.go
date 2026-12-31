@@ -283,8 +283,8 @@ func (s *service) purgeOtherFiles(ctx context.Context, trash, songPath string) e
 				return writeError(err)
 			}
 		}
-		if err := os.Remove(abs); err != nil {
-			return nil //nolint:nilerr // It holds something that did not come from here
+		if os.Remove(abs) != nil {
+			break // It holds something that did not come from here
 		}
 	}
 	return nil

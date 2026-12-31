@@ -44,6 +44,7 @@ type SQLStore struct {
 	trash        func() model.TrashRepository
 	songLabel    func() model.SongLabelRepository
 	playEvent    func() model.PlayEventRepository
+	songHash     func() model.SongAudioHashRepository
 }
 
 // newSQLStore builds repositories on first use, so a transaction store only pays for the ones its block
@@ -86,6 +87,7 @@ func newSQLStore(db sqlb.DBTX) *SQLStore {
 	s.trash = sync.OnceValue(func() model.TrashRepository { return newTrashRepository(db) })
 	s.songLabel = sync.OnceValue(func() model.SongLabelRepository { return newSongLabelRepository(db, s.mediaFile()) })
 	s.playEvent = sync.OnceValue(func() model.PlayEventRepository { return newPlayEventRepository(db) })
+	s.songHash = sync.OnceValue(func() model.SongAudioHashRepository { return newSongAudioHashRepository(db, s.mediaFile()) })
 	return s
 }
 
@@ -187,6 +189,10 @@ func (s *SQLStore) UserIdentity() model.UserIdentityRepository {
 
 func (s *SQLStore) SongUpload() model.SongUploadRepository {
 	return s.songUpload()
+}
+
+func (s *SQLStore) SongAudioHash() model.SongAudioHashRepository {
+	return s.songHash()
 }
 
 func (s *SQLStore) Trash() model.TrashRepository {

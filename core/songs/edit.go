@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -69,17 +70,26 @@ func (s *service) Edit(ctx context.Context, songID string, edit Edit) (*model.Me
 func (s *service) editFile(ctx context.Context, lib *model.Library, root string, mf *model.MediaFile, edit Edit) error {
 	s.files.Lock()
 	defer s.files.Unlock()
+	dir, cleanUp, err := tempDir()
+	if err != nil {
+		return err
+	}
+	defer cleanUp()
+	edit.dropUnchanged(mf)
+	// Before the rename, so an edit that is refused changes nothing
+	retagged, err := retag(filepath.Join(root, filepath.FromSlash(mf.Path)), dir, edit)
+	if err != nil {
+		return fmt.Errorf("writing tags: %w", err)
+	}
 	if edit.FileName != nil {
 		if err := s.rename(ctx, lib, root, mf, *edit.FileName); err != nil {
 			return err
 		}
 	}
-	if tags := edit.tags(); len(tags) > 0 {
-		if err := writeTags(filepath.Join(root, filepath.FromSlash(mf.Path)), tags); err != nil {
-			return fmt.Errorf("writing tags: %w", err)
-		}
+	if retagged == "" {
+		return nil
 	}
-	return nil
+	return moveFile(retagged, filepath.Join(root, filepath.FromSlash(mf.Path)))
 }
 
 func (s *service) reload(ctx context.Context, songID string) (*model.MediaFile, error) {
@@ -118,7 +128,7 @@ func (s *service) rename(ctx context.Context, lib *model.Library, root string, m
 	if err := s.moveSong(ctx, lib, mf.ID, newPath); err != nil {
 		return errors.Join(err, os.Rename(newFile, oldFile))
 	}
-	renameLyrics(ctx, strings.TrimSuffix(oldFile, ext), strings.TrimSuffix(newFile, ext))
+	moveLyrics(ctx, strings.TrimSuffix(oldFile, ext), strings.TrimSuffix(newFile, ext))
 	mf.Path = newPath
 	return nil
 }
@@ -138,12 +148,18 @@ func checkNameFree(oldFile, newFile string) error {
 	return ErrFileExists
 }
 
-// renameLyrics keeps lyrics files next to the song they belong to.
-func renameLyrics(ctx context.Context, oldBase, newBase string) {
+// moveLyrics keeps lyrics files next to the song they belong to.
+func moveLyrics(ctx context.Context, oldBase, newBase string) {
 	for _, suffix := range lyrics.FileSuffixes() {
-		err := os.Rename(oldBase+suffix, newBase+suffix)
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			log.Warn(ctx, "Could not rename lyrics file", "path", oldBase+suffix, err)
+		if _, err := os.Lstat(oldBase + suffix); err != nil {
+			continue
+		}
+		if _, err := os.Lstat(newBase + suffix); err == nil {
+			log.Warn(ctx, "Not replacing another lyrics file", "path", newBase+suffix)
+			continue
+		}
+		if err := moveFile(oldBase+suffix, newBase+suffix); err != nil {
+			log.Warn(ctx, "Could not move lyrics file", "path", oldBase+suffix, err)
 		}
 	}
 }
@@ -151,14 +167,18 @@ func renameLyrics(ctx context.Context, oldBase, newBase string) {
 // moveSong records the new path of a song, whose artwork may have been read from the old one.
 func (s *service) moveSong(ctx context.Context, lib *model.Library, songID, newPath string) error {
 	return s.ds.WithTx(func(tx model.DataStore) error {
-		if err := tx.MediaFile().Move(ctx, songID, model.FolderID(*lib, path.Dir(newPath)), newPath); err != nil {
-			return err
-		}
-		if err := tx.Artwork().DeleteForItems(ctx, model.KindMediaFileArtwork, []string{songID}); err != nil {
-			return err
-		}
-		return tx.ArtworkQueue().RestartIfQueued(ctx, model.KindMediaFileArtwork, songID)
+		return moveSongTx(ctx, tx, lib, songID, newPath)
 	}, "move song")
+}
+
+func moveSongTx(ctx context.Context, tx model.DataStore, lib *model.Library, songID, newPath string) error {
+	if err := tx.MediaFile().Move(ctx, songID, model.FolderID(*lib, path.Dir(newPath)), newPath); err != nil {
+		return err
+	}
+	if err := tx.Artwork().DeleteForItems(ctx, model.KindMediaFileArtwork, []string{songID}); err != nil {
+		return err
+	}
+	return tx.ArtworkQueue().RestartIfQueued(ctx, model.KindMediaFileArtwork, songID)
 }
 
 const (
@@ -184,30 +204,67 @@ func pauseScans(ctx context.Context) (func(), error) {
 	}
 }
 
-// tags returns the tags to write. Tags that repeat or identify an old value are removed with it: the
-// scanner would prefer them over the new one.
-func (e Edit) tags() map[string][]string {
+// dropUnchanged clears the fields that repeat what the song already has. Writing them again would lose
+// details that they do not show, such as separate artists or the day of a release.
+func (e *Edit) dropUnchanged(mf *model.MediaFile) {
+	for _, f := range []struct {
+		value   **string
+		current string
+	}{{&e.Artist, mf.Artist}, {&e.Album, mf.Album}, {&e.AlbumArtist, mf.AlbumArtist}, {&e.Genre, mf.Genre}} {
+		if *f.value != nil && strings.TrimSpace(**f.value) == f.current {
+			*f.value = nil
+		}
+	}
+	for _, f := range []struct {
+		value   **int
+		current int
+	}{{&e.Year, mf.Year}, {&e.TrackNumber, mf.TrackNumber}, {&e.DiscNumber, mf.DiscNumber}} {
+		if *f.value != nil && max(**f.value, 0) == f.current {
+			*f.value = nil
+		}
+	}
+}
+
+// tags returns the tags to write to a file that has the current ones. Tags that repeat or identify an old
+// value are removed with it: the scanner would prefer them over the new one.
+func (e Edit) tags(current map[string][]string) map[string][]string {
 	tags := map[string][]string{}
+	change := func(name string, values []string) bool {
+		if slices.Equal(current[name], values) {
+			return false
+		}
+		tags[name] = values
+		return true
+	}
 	set := func(value *string, name string, dependents ...string) {
 		if value == nil {
 			return
 		}
-		tags[name] = nil
+		var values []string
 		if v := strings.TrimSpace(*value); v != "" {
-			tags[name] = []string{v}
+			values = []string{v}
 		}
-		for _, d := range dependents {
-			tags[d] = nil
+		if change(name, values) {
+			for _, d := range dependents {
+				change(d, nil)
+			}
 		}
 	}
 	number := func(value *int, name string) {
 		if value == nil {
 			return
 		}
-		tags[name] = nil
+		var values []string
 		if *value > 0 {
-			tags[name] = []string{strconv.Itoa(*value)}
+			values = []string{strconv.Itoa(*value)}
+			// Keep the total of "3/12"
+			if len(current[name]) == 1 {
+				if _, total, ok := strings.Cut(current[name][0], "/"); ok {
+					values[0] += "/" + total
+				}
+			}
 		}
+		change(name, values)
 	}
 	set(e.Title, taglib.Title, taglib.TitleSort)
 	set(e.Artist, taglib.Artist, taglib.Artists, taglib.ArtistSort, taglib.MusicBrainzArtistID)
@@ -220,31 +277,42 @@ func (e Edit) tags() map[string][]string {
 	return tags
 }
 
-// writeTags changes a copy and swaps it in: the file may be hard linked to one in another user's library,
-// and a failed write must not damage the song.
-func writeTags(file string, tags map[string][]string) (err error) {
-	dir, cleanUp, err := tempDir()
-	if err != nil {
-		return err
-	}
-	defer cleanUp()
-	edited := filepath.Join(dir, filepath.Base(file))
-	if err := copyFile(file, edited); err != nil {
-		return err
+// retag returns a copy of the file in dir with the new tags, or an empty path if there is nothing to change.
+// It never touches the file itself, which may be hard linked to one in another user's library. It returns
+// ErrUnsafeEdit if anything else in the copy changed.
+func retag(file, dir string, edit Edit) (edited string, err error) {
+	if edit == (Edit{FileName: edit.FileName}) {
+		return "", nil
 	}
 	// TagLib runs as WASM, which can panic on malformed files
 	defer func() {
 		if r := recover(); r != nil {
-			err = fmt.Errorf("tag library failed: %v", r)
+			edited, err = "", fmt.Errorf("%w: tag library failed: %v", ErrUnsafeEdit, r)
 		}
 	}()
+	before, err := readContents(file)
+	if err != nil {
+		return "", err
+	}
+	tags := edit.tags(before.tags)
+	if len(tags) == 0 {
+		return "", nil
+	}
+	edited = filepath.Join(dir, filepath.Base(file))
+	if err := copyFile(file, edited); err != nil {
+		return "", err
+	}
 	if err := taglib.WriteTags(edited, tags, 0); err != nil {
-		return err
+		return "", errors.Join(ErrUnsafeEdit, err)
+	}
+	after, err := readContents(edited)
+	if err != nil {
+		return "", err
+	}
+	if err := checkEdit(before, after, tags); err != nil {
+		return "", err
 	}
 	// The scanner only reads files with a new time
 	now := time.Now()
-	if err := os.Chtimes(edited, now, now); err != nil {
-		return err
-	}
-	return moveFile(edited, file)
+	return edited, os.Chtimes(edited, now, now)
 }

@@ -25,11 +25,12 @@ type missingTracks struct {
 // library by ensuring that moved or renamed files are correctly updated in the database.
 //
 // The phaseMissingTracks phase performs the following steps:
-// 1. Loads all libraries and their missing media files from the database.
-// 2. For each library, it sorts the missing files by their PID (persistent identifier).
-// 3. Groups missing and matched files by their PID and processes them to find exact or equivalent matches.
-// 4. Updates the database with the new locations of the matched files and removes the old entries.
-// 5. Logs the results and finalizes the phase by reporting the total number of matched files.
+// 1. Looks for the songs that users keep by their audio (see matchByAudio).
+// 2. Loads all libraries and their missing media files from the database.
+// 3. For each library, it sorts the missing files by their PID (persistent identifier).
+// 4. Groups missing and matched files by their PID and processes them to find exact or equivalent matches.
+// 5. Updates the database with the new locations of the matched files and removes the old entries.
+// 6. Logs the results and finalizes the phase by reporting the total number of matched files.
 type phaseMissingTracks struct {
 	ctx                       context.Context //nolint:containedctx // phase runs under a single scan ctx
 	ds                        model.DataStore
@@ -37,6 +38,7 @@ type phaseMissingTracks struct {
 	state                     *scanState
 	processedAlbumAnnotations map[string]bool // Track processed album annotation reassignments
 	annotationMutex           sync.RWMutex    // Protects processedAlbumAnnotations
+	audioNotFound             map[string]bool // Missing tracks whose audio is in no new file. Read-only after matchByAudio
 }
 
 func createPhaseMissingTracks(ctx context.Context, state *scanState, ds model.DataStore) *phaseMissingTracks {
@@ -45,6 +47,7 @@ func createPhaseMissingTracks(ctx context.Context, state *scanState, ds model.Da
 		ds:                        ds,
 		state:                     state,
 		processedAlbumAnnotations: make(map[string]bool),
+		audioNotFound:             make(map[string]bool),
 	}
 }
 
@@ -57,6 +60,9 @@ func (p *phaseMissingTracks) producer() ppl.Producer[*missingTracks] {
 }
 
 func (p *phaseMissingTracks) produce(put func(tracks *missingTracks)) error {
+	if err := p.matchByAudio(); err != nil {
+		return fmt.Errorf("matching missing tracks by audio: %w", err)
+	}
 	count := 0
 	var putIfMatched = func(mt missingTracks) {
 		if mt.pid != "" && len(mt.missing) > 0 {
@@ -123,7 +129,7 @@ func (p *phaseMissingTracks) processMissingTracks(in *missingTracks) (*missingTr
 
 		// Identify exact and equivalent matches
 		for _, mt := range in.matched {
-			if usedMatched[mt.ID] {
+			if usedMatched[mt.ID] || p.hasOtherAudio(ms, mt) {
 				continue
 			}
 			if ms.Equals(mt) {
@@ -150,7 +156,7 @@ func (p *phaseMissingTracks) processMissingTracks(in *missingTracks) (*missingTr
 		}
 
 		// If there is only one missing and one matched track, consider them equivalent (same PID)
-		if len(in.missing) == 1 && len(in.matched) == 1 && !usedMatched[in.matched[0].ID] {
+		if len(in.missing) == 1 && len(in.matched) == 1 && !usedMatched[in.matched[0].ID] && !p.hasOtherAudio(ms, in.matched[0]) {
 			singleMatch := in.matched[0]
 			log.Debug(p.ctx, "Scanner: Found track with same persistent ID in a new place", "missing", ms.Path, "movedTo", singleMatch.Path, "lib", in.lib.Name)
 			err := p.moveMatched(singleMatch, ms)
@@ -234,6 +240,7 @@ func (p *phaseMissingTracks) findCrossLibraryMatch(missing model.MediaFile) (mod
 		if err != nil {
 			log.Error(p.ctx, "Scanner: Error searching for recent files by MBZ Track ID", "mbzTrackID", missing.MbzReleaseTrackID, err)
 		} else {
+			matches = p.withoutOtherAudio(missing, matches)
 			// Apply the same matching logic as within-library matching
 			for _, match := range matches {
 				if missing.Equals(match) {
@@ -255,6 +262,7 @@ func (p *phaseMissingTracks) findCrossLibraryMatch(missing model.MediaFile) (mod
 		return model.MediaFile{}, err
 	}
 
+	matches = p.withoutOtherAudio(missing, matches)
 	// Apply the same matching logic as within-library matching
 	for _, match := range matches {
 		if missing.Equals(match) {
@@ -270,12 +278,22 @@ func (p *phaseMissingTracks) findCrossLibraryMatch(missing model.MediaFile) (mod
 	return model.MediaFile{}, nil
 }
 
+type moveOptions struct {
+	// mergeReferences is for a target that is not new: users may have starred it or added it to playlists
+	mergeReferences      bool
+	keepAlbumAnnotations bool
+}
+
 func (p *phaseMissingTracks) moveMatched(target, missing model.MediaFile) error {
+	return p.moveTrack(target, missing, moveOptions{})
+}
+
+func (p *phaseMissingTracks) moveTrack(target, missing model.MediaFile, opts moveOptions) error {
 	oldAlbumID := missing.AlbumID
 	newAlbumID := target.AlbumID
 	// Use newAlbumID as key since we only care about avoiding duplicate reassignments to the same target.
 	// Claimed before the transaction so a concurrent move skips it, and released if the move fails.
-	reassignAlbum := oldAlbumID != newAlbumID
+	reassignAlbum := oldAlbumID != newAlbumID && !opts.keepAlbumAnnotations
 	if reassignAlbum {
 		p.annotationMutex.Lock()
 		reassignAlbum = !p.processedAlbumAnnotations[newAlbumID]
@@ -298,6 +316,11 @@ func (p *phaseMissingTracks) moveMatched(target, missing model.MediaFile) error 
 		moved.ID = missing.ID
 		if err := tx.MediaFile().Put(ctx, &moved); err != nil {
 			return fmt.Errorf("update matched track: %w", err)
+		}
+		if opts.mergeReferences {
+			if err := tx.MediaFile().ReassignReferences(ctx, target.ID, missing.ID); err != nil {
+				return fmt.Errorf("merge references of matched track: %w", err)
+			}
 		}
 
 		// Discard the new mediafile row (the one that was moved to)

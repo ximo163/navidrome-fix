@@ -83,7 +83,10 @@ func moveFile(src, dst string) error {
 	if err := copyFile(src, dst); err != nil {
 		return err
 	}
-	return writeError(os.Remove(src))
+	if err := os.Remove(src); err != nil {
+		return errors.Join(writeError(err), os.Remove(dst))
+	}
+	return nil
 }
 
 // copyFile writes to a hidden file first, so a scan never sees half a song.

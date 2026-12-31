@@ -77,6 +77,7 @@ type DataStore interface {
 	Trash() TrashRepository
 	SongLabel() SongLabelRepository
 	PlayEvent() PlayEventRepository
+	SongAudioHash() SongAudioHashRepository
 
 	WithTx(block func(tx DataStore) error, scope ...string) error
 	WithTxImmediate(block func(tx DataStore) error, scope ...string) error

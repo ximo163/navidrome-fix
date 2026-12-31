@@ -8,6 +8,8 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/navidrome/navidrome/conf"
 	"github.com/navidrome/navidrome/db/sqlb"
@@ -105,6 +107,7 @@ func (s *service) trashSong(ctx context.Context, mf *model.MediaFile) error {
 	if err != nil {
 		return errors.Join(err, moveFile(dst, src))
 	}
+	moveLyrics(ctx, strings.TrimSuffix(src, filepath.Ext(src)), strings.TrimSuffix(dst, filepath.Ext(dst)))
 	log.Info(ctx, "Moved song to the trash", "user", user.UserName, "library", lib.Name, "path", mf.Path, "trashPath", relPath)
 	return nil
 }
@@ -201,6 +204,8 @@ func (s *service) restoreSong(ctx context.Context, item *model.TrashItem, mf *mo
 	if err != nil {
 		return err
 	}
+	_, err = os.Stat(filepath.Dir(dst))
+	folderGone := errors.Is(err, fs.ErrNotExist)
 	if err := moveFile(src, dst); err != nil {
 		return err
 	}
@@ -213,6 +218,74 @@ func (s *service) restoreSong(ctx context.Context, item *model.TrashItem, mf *mo
 	}, "restore song from trash")
 	if err != nil {
 		return errors.Join(err, moveFile(dst, src))
+	}
+	moveLyrics(ctx, strings.TrimSuffix(src, filepath.Ext(src)), strings.TrimSuffix(dst, filepath.Ext(dst)))
+	if folderGone {
+		restoreOtherFiles(ctx, filepath.Dir(src), filepath.Dir(dst))
+	}
+	return nil
+}
+
+// restoreOtherFiles brings back the covers and other files that were deleted with the song's folder.
+func restoreOtherFiles(ctx context.Context, trashDir, dir string) {
+	files, err := otherTrashedFiles(trashDir)
+	if err != nil {
+		log.Warn(ctx, "Could not look for other files in the trash", "path", trashDir, err)
+	}
+	for _, file := range files {
+		dst := filepath.Join(dir, filepath.Base(file))
+		if _, err := os.Lstat(dst); err == nil {
+			continue
+		}
+		if err := moveFile(file, dst); err != nil {
+			log.Warn(ctx, "Could not restore a file from the trash", "path", file, err)
+		}
+	}
+}
+
+// otherTrashedFiles returns the files in this folder of the trash that are not songs. They are not in the
+// database: they come and go with the songs of their folder.
+func otherTrashedFiles(trashDir string) ([]string, error) {
+	entries, err := os.ReadDir(trashDir)
+	if err != nil {
+		return nil, err
+	}
+	var files []string
+	for _, entry := range entries {
+		if !entry.IsDir() && !model.IsAudioFile(entry.Name()) && entry.Name() != ".ndignore" {
+			files = append(files, filepath.Join(trashDir, entry.Name()))
+		}
+	}
+	return files, nil
+}
+
+// purgeOtherFiles deletes the covers and other files around a purged song, and the folders that are now
+// empty, up to the first folder that still holds a song.
+func (s *service) purgeOtherFiles(ctx context.Context, trash, songPath string) error {
+	items, err := s.ds.Trash().GetAll(ctx, nil)
+	if err != nil {
+		return err
+	}
+	for dir := path.Dir(songPath); dir != "."; dir = path.Dir(dir) {
+		if slices.ContainsFunc(items, func(i model.TrashItem) bool { return isInside(i.Path, dir) }) {
+			return nil
+		}
+		abs := filepath.Join(trash, filepath.FromSlash(dir))
+		files, err := otherTrashedFiles(abs)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		for _, file := range files {
+			if err := os.Remove(file); err != nil {
+				return writeError(err)
+			}
+		}
+		if err := os.Remove(abs); err != nil {
+			return nil //nolint:nilerr // It holds something that did not come from here
+		}
 	}
 	return nil
 }
@@ -249,6 +322,9 @@ func (s *service) Purge(ctx context.Context, trashIDs ...string) error {
 		}
 		// This also deletes the trash item, labels and play events of the song
 		if err := s.ds.MediaFile().Delete(ctx, item.MediaFileID); err != nil {
+			return err
+		}
+		if err := s.purgeOtherFiles(ctx, trash, item.Path); err != nil {
 			return err
 		}
 	}

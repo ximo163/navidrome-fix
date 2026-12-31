@@ -42,6 +42,8 @@ func (api *Router) addSongFilesRoute(r chi.Router) {
 		r.Post("/", uploadSong(api.songs))
 	})
 
+	api.addFilesRoute(r)
+
 	r.Route("/trash", func(r chi.Router) {
 		r.Get("/", func(w http.ResponseWriter, r *http.Request) {
 			items, err := api.songs.Trash(r.Context())
@@ -162,6 +164,8 @@ var errorStatus = []struct {
 	{songs.ErrReadOnly, http.StatusConflict},
 	{songs.ErrFileExists, http.StatusConflict},
 	{songs.ErrScanning, http.StatusServiceUnavailable},
+	{songs.ErrOtherDisk, http.StatusConflict},
+	{songs.ErrUnsafeEdit, http.StatusUnprocessableEntity},
 }
 
 // respondError sends the message of known errors only: others can hold server paths.

@@ -180,9 +180,9 @@ func moveLyrics(ctx context.Context, oldBase, newBase string) {
 
 // moveSong records the new path of a song, whose artwork may have been read from the old one.
 func (s *service) moveSong(ctx context.Context, lib *model.Library, songID, newPath string) error {
-	return s.ds.WithTx(func(tx model.DataStore) error {
+	return s.withTx(ctx, "move song", func(tx model.DataStore) error {
 		return moveSongTx(ctx, tx, lib, songID, newPath)
-	}, "move song")
+	})
 }
 
 func moveSongTx(ctx context.Context, tx model.DataStore, lib *model.Library, songID, newPath string) error {

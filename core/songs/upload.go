@@ -188,7 +188,8 @@ func (s *service) store(ctx context.Context, lib *model.Library, folder string, 
 
 	user, _ := request.UserFrom(ctx)
 	upload := &model.SongUpload{UserID: user.ID, LibraryID: lib.ID, Path: path.Join(folder, filepath.Base(dst)), SHA256: file.sha256, Size: file.size}
-	if err := s.ds.SongUpload().Add(ctx, upload); err != nil {
+	err = s.withTx(ctx, "record upload", func(tx model.DataStore) error { return tx.SongUpload().Add(ctx, upload) })
+	if err != nil {
 		_ = os.Remove(dst)
 		return nil, fmt.Errorf("recording upload: %w", err)
 	}
@@ -271,7 +272,10 @@ func (s *service) finishUpload(ctx context.Context, upload *model.SongUpload, sc
 		msg = "The file was stored, but the scanner did not import it"
 		log.Error(ctx, "Uploaded song was not imported", "libraryID", upload.LibraryID, "path", upload.Path, errors.Join(err, scanErr))
 	}
-	if err := s.ds.SongUpload().SetResult(ctx, upload.ID, songID, msg); err != nil {
+	err = s.withTx(ctx, "save upload result", func(tx model.DataStore) error {
+		return tx.SongUpload().SetResult(ctx, upload.ID, songID, msg)
+	})
+	if err != nil {
 		log.Error(ctx, "Could not save the result of an upload", "id", upload.ID, err)
 	}
 }
@@ -306,7 +310,8 @@ func (s *service) Uploads(ctx context.Context, offset, limit int) (model.SongUpl
 			return nil, err
 		}
 		if songID != "" {
-			if err := s.ds.SongUpload().SetResult(ctx, u.ID, songID, ""); err != nil {
+			err := s.withTx(ctx, "save upload result", func(tx model.DataStore) error { return tx.SongUpload().SetResult(ctx, u.ID, songID, "") })
+			if err != nil {
 				return nil, err
 			}
 			u.MediaFileID = songID

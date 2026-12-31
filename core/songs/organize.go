@@ -269,14 +269,14 @@ func (s *service) recordRelocation(ctx context.Context, lib *model.Library, item
 	if err != nil {
 		return err
 	}
-	return s.ds.WithTx(func(tx model.DataStore) error {
+	return s.withTx(ctx, "move folder", func(tx model.DataStore) error {
 		for _, mf := range songs {
 			if err := moveSongTx(ctx, tx, lib, mf.ID, item.to+strings.TrimPrefix(mf.Path, item.from)); err != nil {
 				return err
 			}
 		}
 		return nil
-	}, "move folder")
+	})
 }
 
 // songsBelow returns every song in the folder and its subfolders, including those that lost their file.

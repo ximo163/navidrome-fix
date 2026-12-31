@@ -16,7 +16,39 @@
 
 产品规则见 [specs/user-music.md](specs/user-music.md)，配置项、接口和实现见 [docs/user-music.md](docs/user-music.md)。
 
+## 用 Docker 部署
+
+镜像由 Actions 构建，支持 amd64 和 arm64，服务器上不需要装 Go，也不用编译。
+
+```yaml
+# docker-compose.yml
+services:
+  navidrome:
+    image: ghcr.io/ximo163/navidrome-fix:develop
+    container_name: navidrome
+    restart: unless-stopped
+    ports:
+      - "4533:4533"
+    environment:
+      ND_MUSICFOLDER: /nd/music
+      ND_DATAFOLDER: /nd/data
+    volumes:
+      - /srv/navidrome:/nd
+```
+
+先建好 `/srv/navidrome/music`（放歌）和 `/srv/navidrome/data`（数据库、个人库、回收站），再运行：
+
+```bash
+docker compose pull && docker compose up -d
+```
+
+升级也是这一条命令。升级可能改动数据库，先停下服务并备份 `data` 目录里的 `navidrome.db`。
+
+**不要把音乐目录和数据目录分成两个挂载。** 那样即使在同一块硬盘上，容器里也建不了硬链接，
+同一首歌在公共库和个人库里会各占一份空间。
+
 ## 测试与构建
 
 推到 `master` 或开 PR 会自动跑测试和 12 个平台的构建，产物在 Actions 页面下载。只改文档不会触发。
+推到 `master` 还会更新 Docker 镜像的 `develop` 标签。
 安装包和发布包只在推送 `v` 开头的标签时生成。

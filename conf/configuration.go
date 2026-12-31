@@ -139,6 +139,7 @@ type Options struct {
 	Upload                          uploadOptions    `json:",omitzero"`
 	Trash                           trashOptions     `json:",omitzero"`
 	PlayStats                       playStatsOptions `json:",omitzero"`
+	AudioHash                       audioHashOptions `json:",omitzero"`
 
 	// DevFlags. These are used to enable/disable debugging and incomplete features
 	DevLogLevels                      map[string]string `json:",omitempty"`
@@ -201,6 +202,11 @@ type uploadOptions struct {
 
 type trashOptions struct {
 	Folder Dir // Defaults to "trash" in DataFolder
+}
+
+type audioHashOptions struct {
+	Enabled  bool          // Find songs that users keep by their audio, after their file was moved and retagged
+	Interval time.Duration // How often to look for songs to hash
 }
 
 type playStatsOptions struct {
@@ -408,6 +414,7 @@ func Load(noConfigDump bool) {
 	durationNonNegativeOrDefault(&s.UIPlaybackReportInterval, consts.DefaultUIPlaybackReportInterval)
 	durationNonNegativeOrDefault(&s.AuthWindowLength, consts.DefaultAuthWindowLength)
 	durationNonNegativeOrDefault(&s.Scanner.WatcherWait, consts.DefaultWatcherWait)
+	durationNonNegativeOrDefault(&s.AudioHash.Interval, consts.DefaultAudioHashInterval)
 
 	durationNonNegativeOrDefault(&s.DevActivityPanelUpdateRate, consts.DefaultActivityPanelUpdateRate)
 	durationNonNegativeOrDefault(&s.DevArtworkThrottleBacklogTimeout, consts.RequestThrottleBacklogTimeout)
@@ -1211,6 +1218,8 @@ func setViperDefaults() {
 	viper.SetDefault("maximageuploadsize", consts.DefaultMaxImageUploadSize)
 	viper.SetDefault("maximagesize", consts.DefaultMaxImageSize)
 	viper.SetDefault("upload.enabled", true)
+	viper.SetDefault("audiohash.enabled", true)
+	viper.SetDefault("audiohash.interval", consts.DefaultAudioHashInterval)
 	viper.SetDefault("upload.maxfilesize", consts.DefaultMaxSongUploadSize)
 	viper.SetDefault("upload.publiclibraryid", 1)
 	viper.SetDefault("upload.personalfolder", "")

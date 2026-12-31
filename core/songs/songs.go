@@ -26,6 +26,8 @@ var (
 	ErrReadOnly       = errors.New("the server cannot write to this library folder")
 	ErrFileExists     = errors.New("a file with this name already exists")
 	ErrScanning       = errors.New("a library scan is running, try again later")
+	ErrOtherDisk      = errors.New("folders cannot be moved to another disk, move their files instead")
+	ErrUnsafeEdit     = errors.New("this file cannot be changed without losing other information in it")
 )
 
 // LibraryInfo tells a client which libraries hold its own songs and which are shared.
@@ -49,6 +51,12 @@ type Service interface {
 	Upload(ctx context.Context, req UploadRequest) (*UploadResult, error)
 	Uploads(ctx context.Context, offset, limit int) (model.SongUploads, error)
 	Edit(ctx context.Context, songID string, edit Edit) (*model.MediaFile, error)
+
+	Browse(ctx context.Context, libraryID int, folder string) (*Folder, error)
+	CreateFolder(ctx context.Context, libraryID int, parent, name string) error
+	Rename(ctx context.Context, libraryID int, path, name string) error
+	Move(ctx context.Context, libraryID int, paths []string, folder string) error
+	Delete(ctx context.Context, libraryID int, paths []string) error
 
 	MoveToTrash(ctx context.Context, songIDs ...string) error
 	Trash(ctx context.Context) ([]TrashEntry, error)

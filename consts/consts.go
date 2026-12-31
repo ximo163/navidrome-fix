@@ -123,6 +123,7 @@ const (
 	DefaultUICoverArtSize     = 300
 	DefaultMaxImageUploadSize = "10MB"
 	DefaultMaxSongUploadSize  = "1GB"
+	DefaultAudioHashInterval  = time.Minute
 	DefaultMaxImageSize       = "20MB"
 )
 

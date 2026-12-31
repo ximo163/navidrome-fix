@@ -403,7 +403,15 @@ func (r *mediaFileRepository) FindByPaths(ctx context.Context, paths []string) (
 }
 
 func (r *mediaFileRepository) Move(ctx context.Context, id string, folderID, path string) error {
-	n, err := r.executeSQL(ctx, Update(r.tableName).Set("folder_id", folderID).Set("path", path).Where(Eq{"id": id}))
+	// A track that lost its file may still have this path, and the scanner finds tracks by path
+	_, err := r.executeSQL(ctx, Expr("update media_file set missing = true, path = '.missing/' || id || '/' || path"+
+		" where path = ? and id <> ? and library_id = (select library_id from media_file where id = ?)", path, id, id))
+	if err != nil {
+		return err
+	}
+	// Without the time of its file, the next scan reads the track again and refreshes its album
+	n, err := r.executeSQL(ctx, Update(r.tableName).Set("folder_id", folderID).Set("path", path).
+		Set("updated_at", time.UnixMilli(0)).Where(Eq{"id": id}))
 	if err == nil && n == 0 {
 		return model.ErrNotFound
 	}
@@ -415,6 +423,9 @@ func (r *mediaFileRepository) Delete(ctx context.Context, id string) error {
 }
 
 func (r *mediaFileRepository) ReassignReferences(ctx context.Context, prevID, newID string) error {
+	if err := r.mergeAnnotations(ctx, prevID, newID); err != nil {
+		return fmt.Errorf("merging annotations: %w", err)
+	}
 	if err := r.ReassignAnnotation(ctx, prevID, newID); err != nil {
 		return fmt.Errorf("reassigning annotations: %w", err)
 	}
@@ -442,6 +453,21 @@ func (r *mediaFileRepository) ReassignReferences(ctx context.Context, prevID, ne
 		return fmt.Errorf("reassigning buffered scrobbles: %w", err)
 	}
 	return nil
+}
+
+// mergeAnnotations is for the users who annotated both songs: ReassignAnnotation drops what they did with prevID.
+func (r *mediaFileRepository) mergeAnnotations(ctx context.Context, prevID, newID string) error {
+	_, err := r.executeSQL(ctx, Expr(`update annotation as a set
+		starred = a.starred or p.starred,
+		starred_at = case when a.starred then a.starred_at else p.starred_at end,
+		rating = case when a.rating > 0 then a.rating else p.rating end,
+		rated_at = case when a.rating > 0 then a.rated_at else p.rated_at end,
+		play_count = coalesce(a.play_count, 0) + coalesce(p.play_count, 0),
+		play_date = max(coalesce(a.play_date, p.play_date), coalesce(p.play_date, a.play_date))
+		from annotation p
+		where p.user_id = a.user_id and p.item_type = a.item_type and p.item_id = ?
+		and a.item_type = 'media_file' and a.item_id = ?`, prevID, newID))
+	return err
 }
 
 func (r *mediaFileRepository) DeleteAllMissing(ctx context.Context) (int64, error) {

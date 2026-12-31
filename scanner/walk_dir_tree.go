@@ -326,6 +326,11 @@ var ignoredDirs = []string{
 	"lost+found",
 }
 
+// IsHidden reports whether the scanner skips every file or folder with this name.
+func IsHidden(name string, isDir bool) bool {
+	return isIgnoredEntry(name, isDir)
+}
+
 // isIgnoredEntry returns true if a directory entry with the given name should be
 // skipped during scanning. It centralizes all name- and type-based ignore policy:
 //   - special system directories in ignoredDirs are always ignored;

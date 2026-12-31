@@ -10,6 +10,7 @@ import (
 
 	"github.com/navidrome/navidrome/conf"
 	"github.com/navidrome/navidrome/core/artwork"
+	"github.com/navidrome/navidrome/core/audiohash"
 	"github.com/navidrome/navidrome/core/metrics"
 	"github.com/navidrome/navidrome/core/playlists"
 	"github.com/navidrome/navidrome/core/songs"
@@ -393,6 +394,278 @@ var _ = Describe("Service", func() {
 			Expect(entries[0].Song.ID).To(Equal(private.ID))
 			Expect(service.Trash(bob)).To(BeEmpty())
 			Expect(service.Purge(bob, shared)).To(MatchError(model.ErrNotFound))
+		})
+	})
+
+	// withAudio returns the MP3 with another recording, but the same tags and size.
+	withAudio := func(data []byte, n byte) []byte {
+		data = bytes.Clone(data)
+		data[len(data)-1000] = n
+		return data
+	}
+
+	Describe("Songs changed outside the server", func() {
+		put := func(name string, data []byte) {
+			GinkgoHelper()
+			file := filepath.Join(publicDir, filepath.FromSlash(name))
+			Expect(os.MkdirAll(filepath.Dir(file), 0755)).To(Succeed())
+			Expect(os.WriteFile(file, data, 0600)).To(Succeed())
+		}
+		remove := func(name string) {
+			GinkgoHelper()
+			Expect(os.Remove(filepath.Join(publicDir, filepath.FromSlash(name)))).To(Succeed())
+		}
+		songAt := func(ctx context.Context, name string) model.MediaFile {
+			GinkgoHelper()
+			mfs := songsOf(ctx, sqlb.Eq{"media_file.path": name})
+			Expect(mfs).To(HaveLen(1), name)
+			return mfs[0]
+		}
+		star := func(ctx context.Context, name string) string {
+			GinkgoHelper()
+			id := songAt(ctx, name).ID
+			Expect(ds.MediaFile().SetStar(ctx, true, id)).To(Succeed())
+			Expect(audiohash.Update(GinkgoT().Context(), ds)).To(Succeed())
+			return id
+		}
+
+		It("keeps the star of a song that was moved, renamed and retagged at once", func() {
+			put("Old/one.mp3", audio("One", "Artist", "Album"))
+			scanAll(false)
+			id := star(bob, "Old/one.mp3")
+
+			remove("Old/one.mp3")
+			put("New/uno.mp3", audio("Uno", "Someone else", "Another album"))
+			scanAll(false)
+
+			song := songAt(bob, "New/uno.mp3")
+			Expect(song.ID).To(Equal(id))
+			Expect(song.Title).To(Equal("Uno"))
+			Expect(song.Starred).To(BeTrue())
+			Expect(songsOf(bob)).To(HaveLen(1))
+		})
+
+		It("keeps the star of a song that was copied, and only deleted from the old place after a scan", func() {
+			data := audio("One", "Artist", "Album")
+			put("Old/one.mp3", data)
+			scanAll(false)
+			id := star(bob, "Old/one.mp3")
+			Expect(ds.MediaFile().IncPlayCount(ana, id, time.Now())).To(Succeed())
+
+			put("New/one.mp3", data)
+			scanAll(false)
+			Expect(songsOf(bob)).To(HaveLen(2))
+			star(ana, "New/one.mp3")
+
+			remove("Old/one.mp3")
+			scanAll(false)
+
+			Expect(songsOf(bob)).To(HaveLen(1))
+			Expect(songAt(bob, "New/one.mp3").ID).To(Equal(id))
+			Expect(songAt(bob, "New/one.mp3").Starred).To(BeTrue())
+			anas := songAt(ana, "New/one.mp3")
+			Expect(anas.Starred).To(BeTrue(), "the star on the copy")
+			Expect(anas.PlayCount).To(Equal(int64(1)), "the play of the original")
+		})
+
+		It("does not swap songs that have the same name, tags and size", func() {
+			data := audio("Track", "Artist", "Album")
+			put("a/01.mp3", withAudio(data, 1))
+			put("b/01.mp3", withAudio(data, 2))
+			scanAll(false)
+			id := star(bob, "a/01.mp3")
+
+			remove("a/01.mp3")
+			remove("b/01.mp3")
+			put("x/01.mp3", withAudio(data, 2))
+			put("y/01.mp3", withAudio(data, 1))
+			scanAll(false)
+
+			Expect(songAt(bob, "y/01.mp3").ID).To(Equal(id))
+			Expect(songAt(bob, "y/01.mp3").Starred).To(BeTrue())
+			Expect(songAt(bob, "x/01.mp3").Starred).To(BeFalse())
+		})
+
+		It("does not give the star of a deleted song to one that only looks the same", func() {
+			data := audio("Track", "Artist", "Album")
+			put("a/01.mp3", withAudio(data, 1))
+			scanAll(false)
+			id := star(bob, "a/01.mp3")
+
+			remove("a/01.mp3")
+			put("b/01.mp3", withAudio(data, 2))
+			scanAll(false)
+
+			other := songAt(bob, "b/01.mp3")
+			Expect(other.ID).ToNot(Equal(id))
+			Expect(other.Starred).To(BeFalse())
+		})
+
+		It("keeps the star of an album whose songs were all moved and retagged", func() {
+			data := audio("One", "Artist", "Album")
+			put("Old/1.mp3", withAudio(data, 1))
+			put("Old/2.mp3", withAudio(audio("Two", "Artist", "Album"), 2))
+			scanAll(false)
+			Expect(ds.Album().SetStar(bob, true, songAt(bob, "Old/1.mp3").AlbumID)).To(Succeed())
+			Expect(audiohash.Update(GinkgoT().Context(), ds)).To(Succeed())
+
+			remove("Old/1.mp3")
+			remove("Old/2.mp3")
+			put("New/1.mp3", withAudio(audio("One", "Artist", "Better name"), 1))
+			put("New/2.mp3", withAudio(audio("Two", "Artist", "Better name"), 2))
+			scanAll(false)
+
+			album, err := ds.Album().Get(bob, songAt(bob, "New/1.mp3").AlbumID)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(album.Name).To(Equal("Better name"))
+			Expect(album.Starred).To(BeTrue())
+		})
+
+		It("only reads the audio of songs that somebody keeps", func() {
+			data := audio("One", "Artist", "Album")
+			put("a/one.mp3", withAudio(data, 1))
+			put("a/two.mp3", withAudio(data, 2))
+			scanAll(false)
+			kept := star(bob, "a/one.mp3")
+			hash, err := ds.SongAudioHash().Get(admin, kept)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(hash.Kind).To(Equal(model.AudioHashAudio))
+			_, err = ds.SongAudioHash().Get(admin, songAt(bob, "a/two.mp3").ID)
+			Expect(err).To(MatchError(model.ErrNotFound))
+			Expect(ds.SongAudioHash().GetOutdated(admin)).To(BeEmpty())
+		})
+	})
+
+	Describe("Files", func() {
+		var song *model.MediaFile
+		BeforeEach(func() {
+			song = imported(upload(ana, "a.mp3", audio("One", "Artist", "Album"), false))
+			Expect(ds.MediaFile().SetStar(bob, true, song.ID)).To(Succeed())
+			Expect(os.WriteFile(filepath.Join(publicDir, "Artist", "Album", "cover.jpg"), []byte("cover"), 0600)).To(Succeed())
+			Expect(os.WriteFile(filepath.Join(publicDir, "Artist", "Album", "a.lrc"), []byte("[00:01.00]la"), 0600)).To(Succeed())
+		})
+
+		browse := func(ctx context.Context, folder string) *songs.Folder {
+			GinkgoHelper()
+			res, err := service.Browse(ctx, model.DefaultLibraryID, folder)
+			Expect(err).ToNot(HaveOccurred())
+			return res
+		}
+		names := func(folder *songs.Folder) []string {
+			res := []string{}
+			for _, e := range folder.Entries {
+				res = append(res, e.Name)
+			}
+			return res
+		}
+		// expectAt checks that the song survived a full scan with its ID and its star.
+		expectAt := func(path string) {
+			GinkgoHelper()
+			scanAll(true)
+			mfs := songsOf(bob)
+			Expect(mfs).To(HaveLen(1))
+			Expect(mfs[0].ID).To(Equal(song.ID))
+			Expect(mfs[0].Path).To(Equal(path))
+			Expect(mfs[0].Starred).To(BeTrue())
+			Expect(filepath.Join(publicDir, filepath.FromSlash(path))).To(BeAnExistingFile())
+		}
+
+		It("lists folders and files, with what each user may do", func() {
+			Expect(os.WriteFile(filepath.Join(publicDir, ".hidden.mp3"), nil, 0600)).To(Succeed())
+			root := browse(admin, "")
+			Expect(names(root)).To(Equal([]string{"Artist"}))
+			Expect(root.CanManage).To(BeTrue())
+			Expect(root.Entries[0].Kind).To(Equal(songs.FileKindFolder))
+
+			album := browse(ana, "Artist/Album")
+			Expect(names(album)).To(Equal([]string{"a.lrc", "a.mp3", "cover.jpg"}))
+			Expect(album.CanManage).To(BeFalse())
+			Expect(album.Entries[1].Song.ID).To(Equal(song.ID))
+			Expect(album.Entries[1].CanEdit).To(BeTrue(), "the uploader")
+			Expect(album.Entries[1].CanDelete).To(BeFalse())
+			Expect(album.Entries[2].CanEdit).To(BeFalse())
+			Expect(browse(bob, "Artist/Album").Entries[1].CanEdit).To(BeFalse())
+		})
+
+		It("keeps the server's own folders out of sight", func() {
+			conf.Update(func(c *conf.Options) { c.Trash.Folder = conf.NewDir(filepath.Join(publicDir, "deleted")) })
+			Expect(os.Mkdir(filepath.Join(publicDir, "deleted"), 0755)).To(Succeed())
+			Expect(names(browse(admin, ""))).To(Equal([]string{"Artist"}))
+			_, err := service.Browse(admin, model.DefaultLibraryID, "deleted")
+			Expect(err).To(MatchError(model.ErrNotFound))
+			Expect(service.Rename(admin, model.DefaultLibraryID, "deleted", "x")).To(MatchError(model.ErrNotFound))
+		})
+
+		It("moves a song with its lyrics, and keeps the stars", func() {
+			Expect(service.CreateFolder(admin, model.DefaultLibraryID, "", "Best")).To(Succeed())
+			Expect(service.Move(ana, model.DefaultLibraryID, []string{"Artist/Album/a.mp3"}, "Best")).To(Succeed())
+			Expect(names(browse(ana, "Best"))).To(Equal([]string{"a.lrc", "a.mp3"}))
+			expectAt("Best/a.mp3")
+		})
+
+		It("renames a folder with everything in it, and keeps the stars", func() {
+			Expect(service.Rename(admin, model.DefaultLibraryID, "Artist", "The Artist")).To(Succeed())
+			Expect(names(browse(admin, "The Artist/Album"))).To(Equal([]string{"a.lrc", "a.mp3", "cover.jpg"}))
+			expectAt("The Artist/Album/a.mp3")
+		})
+
+		It("moves a folder into a new one, and keeps the stars", func() {
+			Expect(service.CreateFolder(admin, model.DefaultLibraryID, "", "Best")).To(Succeed())
+			Expect(service.CreateFolder(admin, model.DefaultLibraryID, "Best", "2026")).To(Succeed())
+			Expect(service.Move(admin, model.DefaultLibraryID, []string{"Artist/Album", "Artist/Album/a.mp3"}, "Best/2026")).To(Succeed())
+			expectAt("Best/2026/Album/a.mp3")
+		})
+
+		It("keeps the extension of a renamed song", func() {
+			Expect(service.Rename(ana, model.DefaultLibraryID, "Artist/Album/a.mp3", "b")).To(Succeed())
+			expectAt("Artist/Album/b.mp3")
+		})
+
+		It("refuses what would lose files or leave the library", func() {
+			other := imported(upload(ana, "b.mp3", audio("Two", "Artist", "Album"), false))
+			lib := model.DefaultLibraryID
+			Expect(service.Rename(admin, lib, song.Path, "b.mp3")).To(MatchError(songs.ErrFileExists))
+			Expect(service.CreateFolder(admin, lib, "Artist", "Album")).To(MatchError(songs.ErrFileExists))
+			Expect(service.Move(admin, lib, []string{"Artist"}, "Artist/Album")).To(MatchError(model.ErrValidation))
+			Expect(service.Move(admin, lib, []string{other.Path}, "Nowhere")).To(MatchError(model.ErrNotFound))
+			Expect(service.Move(admin, lib, []string{"../x"}, "")).To(MatchError(model.ErrValidation))
+			_, err := service.Browse(admin, lib, "../")
+			Expect(err).To(MatchError(model.ErrValidation))
+			Expect(service.Delete(admin, lib, []string{""})).To(MatchError(model.ErrNotAuthorized))
+			Expect(songsOf(bob)).To(HaveLen(2))
+		})
+
+		It("refuses changes to other people's files", func() {
+			lib := model.DefaultLibraryID
+			Expect(service.Rename(bob, lib, song.Path, "x")).To(MatchError(model.ErrNotAuthorized))
+			Expect(service.Rename(ana, lib, "Artist", "x")).To(MatchError(model.ErrNotAuthorized))
+			Expect(service.CreateFolder(ana, lib, "", "x")).To(MatchError(model.ErrNotAuthorized))
+			Expect(service.Delete(ana, lib, []string{song.Path})).To(MatchError(model.ErrNotAuthorized))
+
+			private := imported(upload(ana, "p.mp3", audio("Private", "Artist", "Album"), true))
+			_, err := service.Browse(bob, private.LibraryID, "")
+			Expect(err).To(MatchError(model.ErrNotFound))
+			Expect(service.CreateFolder(ana, private.LibraryID, "", "Mine")).To(Succeed())
+		})
+
+		It("deletes a folder to the trash, and brings its other files back with the song", func() {
+			Expect(service.Delete(admin, model.DefaultLibraryID, []string{"Artist"})).To(Succeed())
+			Expect(names(browse(admin, ""))).To(BeEmpty())
+			Expect(filepath.Join(dataFs, "trash", "Music Library", "Artist", "Album", "cover.jpg")).To(BeAnExistingFile())
+
+			entries, err := service.Trash(admin)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(entries).To(HaveLen(1))
+			_, err = service.Restore(admin, entries[0].ID)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(names(browse(admin, "Artist/Album"))).To(Equal([]string{"a.lrc", "a.mp3", "cover.jpg"}))
+			expectAt("Artist/Album/a.mp3")
+		})
+
+		It("leaves nothing in the trash after a deleted folder is purged", func() {
+			Expect(service.Delete(admin, model.DefaultLibraryID, []string{"Artist"})).To(Succeed())
+			Expect(service.Purge(admin)).To(Succeed())
+			Expect(filepath.Join(dataFs, "trash", "Music Library")).ToNot(BeADirectory())
 		})
 	})
 })

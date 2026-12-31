@@ -13,6 +13,7 @@ import (
 	"github.com/navidrome/navidrome/conf"
 	"github.com/navidrome/navidrome/consts"
 	"github.com/navidrome/navidrome/core/artwork"
+	"github.com/navidrome/navidrome/core/audiohash"
 	"github.com/navidrome/navidrome/db"
 	"github.com/navidrome/navidrome/log"
 	"github.com/navidrome/navidrome/model"
@@ -97,6 +98,7 @@ func runNavidrome(parentCtx context.Context) error {
 	g.Go(startArtworkWorker(ctx, artworkWorker))
 	g.Go(scheduleArtworkHousekeeping(ctx, artworkWorker))
 	g.Go(runInitialScan(ctx))
+	g.Go(startAudioHashKeeper(ctx))
 	if conf.Server().DevAPIv1 {
 		g.Go(syncBrowsableTags(ctx))
 	}
@@ -112,6 +114,19 @@ func runNavidrome(parentCtx context.Context) error {
 		return err
 	}
 	return nil
+}
+
+// startAudioHashKeeper hashes the songs that users keep, so the scanner can find them after a move.
+func startAudioHashKeeper(ctx context.Context) func() error {
+	return func() error {
+		opts := conf.Server().AudioHash
+		if !opts.Enabled || opts.Interval == 0 {
+			log.Info(ctx, "Hashing the audio of kept songs is DISABLED")
+			return nil
+		}
+		audiohash.Keep(ctx, CreateDataStore(), opts.Interval)
+		return nil
+	}
 }
 
 // syncBrowsableTags runs only in the server, because CLI commands can run with different tag settings.

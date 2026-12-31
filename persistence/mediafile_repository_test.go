@@ -1152,6 +1152,25 @@ var _ = Describe("MediaRepository", func() {
 			Expect(withTracks.Tracks[0].MediaFileID).To(Equal(next.ID))
 		})
 
+		It("merges the annotations of a user who has both songs", func() {
+			playedAt := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+			Expect(mr.SetStar(ctx, true, prev.ID)).To(Succeed())
+			Expect(mr.SetRating(ctx, 2, prev.ID)).To(Succeed())
+			Expect(mr.IncPlayCount(ctx, prev.ID, playedAt)).To(Succeed())
+			Expect(mr.SetRating(ctx, 4, next.ID)).To(Succeed())
+			Expect(mr.IncPlayCount(ctx, next.ID, playedAt.Add(-time.Hour))).To(Succeed())
+
+			Expect(mr.ReassignReferences(ctx, prev.ID, next.ID)).To(Succeed())
+
+			got, err := mr.Get(ctx, next.ID)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(got.Starred).To(BeTrue())
+			Expect(got.StarredAt).ToNot(BeNil())
+			Expect(got.Rating).To(Equal(4))
+			Expect(got.PlayCount).To(Equal(int64(2)))
+			Expect(*got.PlayDate).To(BeTemporally("==", playedAt))
+		})
+
 		DescribeTable("finds the rows to move by index",
 			func(table string) {
 				spy := &querySpy{DBTX: testDB()}

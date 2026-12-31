@@ -6,10 +6,13 @@
 
 | 位置 | 内容 |
 |---|---|
-| `core/songs` | 上传、改信息、回收站，以及谁能做什么 |
-| `server/nativeapi/songs.go`、`labels.go`、`play_stats.go` | 接口 |
+| `core/songs` | 上传、改信息、文件管理、回收站，以及谁能做什么 |
+| `core/audiohash` | 算音频部分的 MD5；`keeper.go` 在后台给留着的歌补算 |
+| `scanner/match_by_audio.go` | 扫描时按音频找回换了位置的歌 |
+| `server/nativeapi/songs.go`、`files.go`、`labels.go`、`play_stats.go` | 接口 |
 | `persistence/song_upload_repository.go` 等四个 | 上传记录、回收站、标签、播放记录 |
 | `db/migrations/20261230140000_add_user_music.sql` | 4 张新表，`library` 表加一列 `owner_id` |
+| `db/migrations/20261231120000_add_song_audio_hash.sql` | 每首留着的歌的 MD5 |
 
 `library.owner_id` 为空是公共库，否则是该用户的个人库。
 
@@ -19,7 +22,20 @@
 所以改文件名时磁盘和数据库路径在同一步里改，ID 不变。改名期间用 `scanner.LockForMaintenance` 挡住扫描，
 否则改名前就读过目录的扫描会把旧文件名当成另一首歌导入。
 
-**改标签先改副本。** 文件可能与别人库里的是同一份（硬链接），直接改会改到别人的。
+**改标签先改副本。** 文件可能与别人库里的是同一份（硬链接），直接改会改到别人的。改完用 `checkEdit` 比对副本和
+原文件，通过了才替换。ID3 的各帧由 `readID3Frames` 自己读一遍，因为标签库会悄悄丢掉它不认识的帧
+（如 ID3v2.3 的 `RVAD`），只用标签库前后对比发现不了。标签库写 MP3 时一律写成 ID3v2.4。
+
+**按音频认歌要提前算 MD5**，文件挪走后旧位置就读不到了。收藏、歌单、标签的入口很多，所以不逐个挂钩，
+而是每分钟查一次哪些留着的歌还没算过、或文件变过。
+
+**按音频认歌排在扫描器原有规则之前。** 原有规则靠标签和大小，没有标签、文件名和大小又都一样的歌在它看来是同一首，
+移动时收藏会互换。找不到相同音频的，记进 `audioNotFound`，不许原有规则再把它配给同格式的歌。
+
+**时长只用来缩小范围。** 改标签后文件大小会变，不能用大小筛选。只有留着的歌不见了，才去读时长相差 1 秒以内的
+新文件，读过的结果存下来不再重读。
+
+**移动文件和改数据库在同一把锁里做**，期间不许扫描。移动后把歌曲的文件时间清零，让下一次扫描重新读它并更新专辑。
 
 **回收站里的歌仍是数据库里的“丢失”记录**，这样收藏才留得住。为此：
 
@@ -42,6 +58,8 @@
 | `Upload.PublicLibraryID` | `ND_UPLOAD_PUBLICLIBRARYID` | `1` | 公共上传默认进哪个库 |
 | `Upload.PersonalFolder` | `ND_UPLOAD_PERSONALFOLDER` | `<数据目录>/personal` | 个人库放在哪 |
 | `Trash.Folder` | `ND_TRASH_FOLDER` | `<数据目录>/trash` | 回收站放在哪 |
+| `AudioHash.Enabled` | `ND_AUDIOHASH_ENABLED` | `true` | 是否按音频认歌 |
+| `AudioHash.Interval` | `ND_AUDIOHASH_INTERVAL` | `1m` | 多久查一次要算的歌。`0` 表示不在后台算 |
 | `PlayStats.CompletedPercent` | `ND_PLAYSTATS_COMPLETEDPERCENT` | `90` | 听到百分之几算听完 |
 | `PlayStats.DislikeMinSkips` | `ND_PLAYSTATS_DISLIKEMINSKIPS` | `3` | 至少跳过几次才算不喜欢 |
 | `PlayStats.DislikeSkipPercent` | `ND_PLAYSTATS_DISLIKESKIPPERCENT` | `60` | 跳过占播放次数的百分比 |
@@ -67,6 +85,11 @@
 | `GET /api/upload?offset=0&limit=100` | 我的上传。有 `songId` 表示已入库，有 `error` 表示失败，都没有表示处理中 |
 | `GET /api/song/{id}/access` | 我能对这首歌做什么：`{canEdit, canDelete}` |
 | `PUT /api/song/{id}/tags` | 改信息，字段都可省略：`title artist album albumArtist genre year trackNumber discNumber fileName` |
+| `GET /api/files?libraryId=1&path=a/b` | 目录内容：`{libraryId, path, canManage, entries: [{name, path, kind, size, modifiedAt, canEdit, canDelete, song}]}`。`kind` 是 `folder`、`song`、`other`。路径都相对于音乐库，空表示最上层 |
+| `PUT /api/files` | 改名：`{"libraryId": 1, "path": "a/b.mp3", "name": "c"}` |
+| `POST /api/files/folder` | 新建文件夹：`{"libraryId": 1, "path": "a", "name": "c"}` |
+| `POST /api/files/move` | 移动：`{"libraryId": 1, "paths": [...], "to": "a"}` |
+| `POST /api/files/delete` | 移到回收站：`{"libraryId": 1, "paths": [...]}` |
 | `POST /api/trash` | 移到回收站：`{"songIds": [...]}` |
 | `GET /api/trash` | 回收站内容 |
 | `POST /api/trash/{id}/restore` | 恢复 |

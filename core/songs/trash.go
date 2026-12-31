@@ -92,7 +92,7 @@ func (s *service) trashSong(ctx context.Context, mf *model.MediaFile) error {
 		return err
 	}
 	user, _ := request.UserFrom(ctx)
-	err = s.ds.WithTx(func(tx model.DataStore) error {
+	err = s.withTx(ctx, "move song to trash", func(tx model.DataStore) error {
 		if err := tx.Trash().Add(ctx, &model.TrashItem{
 			MediaFileID: mf.ID, LibraryID: lib.ID, Path: filepath.ToSlash(relPath), OriginalPath: mf.Path, DeletedBy: user.ID,
 		}); err != nil {
@@ -103,7 +103,7 @@ func (s *service) trashSong(ctx context.Context, mf *model.MediaFile) error {
 			return err
 		}
 		return tx.MediaFile().MarkMissing(ctx, true, mf)
-	}, "move song to trash")
+	})
 	if err != nil {
 		return errors.Join(err, moveFile(dst, src))
 	}
@@ -210,12 +210,12 @@ func (s *service) restoreSong(ctx context.Context, item *model.TrashItem, mf *mo
 		return err
 	}
 	newPath := path.Join(path.Dir(item.OriginalPath), filepath.Base(dst))
-	err = s.ds.WithTx(func(tx model.DataStore) error {
+	err = s.withTx(ctx, "restore song from trash", func(tx model.DataStore) error {
 		if err := tx.MediaFile().Move(ctx, mf.ID, model.FolderID(*lib, path.Dir(newPath)), newPath); err != nil {
 			return err
 		}
 		return tx.Trash().Delete(ctx, item.ID)
-	}, "restore song from trash")
+	})
 	if err != nil {
 		return errors.Join(err, moveFile(dst, src))
 	}
@@ -328,7 +328,8 @@ func (s *service) Purge(ctx context.Context, trashIDs ...string) error {
 			return writeError(err)
 		}
 		// This also deletes the trash item, labels and play events of the song
-		if err := s.ds.MediaFile().Delete(ctx, item.MediaFileID); err != nil {
+		err = s.withTx(ctx, "purge song", func(tx model.DataStore) error { return tx.MediaFile().Delete(ctx, item.MediaFileID) })
+		if err != nil {
 			return err
 		}
 		if err := s.purgeOtherFiles(ctx, trash, item.Path); err != nil {

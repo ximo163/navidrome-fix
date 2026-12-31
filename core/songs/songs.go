@@ -156,7 +156,8 @@ func (s *service) personalLibrary(ctx context.Context, user model.User) (*model.
 		return nil, err
 	}
 	lib := &model.Library{Name: user.UserName + " (personal)", Path: dir, OwnerID: user.ID}
-	err = s.ds.WithTx(func(tx model.DataStore) error {
+	err = s.withTx(ctx, "create personal library", func(tx model.DataStore) error {
+		lib.ID = 0 // Set by an attempt that was rolled back
 		if err := tx.Library().Put(ctx, lib); err != nil {
 			return err
 		}
@@ -168,7 +169,7 @@ func (s *service) personalLibrary(ctx context.Context, user model.User) (*model.
 			return err
 		}
 		return tx.User().SetUserLibraries(ctx, user.ID, append(current.IDs(), lib.ID))
-	}, "create personal library")
+	})
 	if err != nil {
 		return nil, fmt.Errorf("creating personal library: %w", err)
 	}

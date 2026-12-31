@@ -19,7 +19,10 @@ func Hash(ctx context.Context, ds model.DataStore, mf model.MediaFile) (*model.S
 		return nil, err
 	}
 	h := &model.SongAudioHash{MediaFileID: mf.ID, Kind: s.Kind, MD5: s.MD5, Size: mf.Size, FileTime: mf.UpdatedAt}
-	return h, ds.SongAudioHash().Put(ctx, h)
+	// Retried, because the scanner takes a song it cannot hash for one that is not there
+	return h, ds.WithTxRetry(ctx, func(ctx context.Context, tx model.DataStore) error {
+		return tx.SongAudioHash().Put(ctx, h)
+	}, "store audio hash")
 }
 
 // Keep hashes the songs that users keep, until ctx is done. It looks for them every interval, instead of

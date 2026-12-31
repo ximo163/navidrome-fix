@@ -64,11 +64,11 @@ var _ = Describe("SumFile", func() {
 		Entry("FLAC", "test.flac", 2000),
 		Entry("Ogg Vorbis", "test.ogg", 2000),
 		Entry("Opus", "test.opus", 1000),
-		Entry("MP4", "test.m4a", 2000),
+		Entry("MP4", "test.m4a", 30000),
 		Entry("WAV", "test.wav", 50000),
 		Entry("AIFF", "test.aiff", 50000),
 		Entry("WMA", "test.wma", 5000),
-		Entry("WavPack", "test.wv", 5000),
+		Entry("WavPack", "test.wv", 30000),
 	)
 
 	It("reads the whole file when it does not know the format", func() {

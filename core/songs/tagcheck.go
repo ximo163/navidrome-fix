@@ -87,6 +87,7 @@ func checkEdit(before, after *contents, changed map[string][]string) error {
 	tagChanged := map[string]bool{}
 	for name, values := range changed {
 		tagChanged[strings.ToUpper(name)] = true
+		rawChanged[strings.ToUpper(name)] = true // FLAC, Ogg and others have no other names
 		for _, raw := range rawNames[name] {
 			rawChanged[strings.ToUpper(raw)] = true
 		}

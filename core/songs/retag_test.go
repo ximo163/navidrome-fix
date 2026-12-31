@@ -51,7 +51,8 @@ var _ = Describe("retag", func() {
 			Expect(after.tags).To(HaveKeyWithValue(taglib.Album, []string{"New album"}))
 			Expect(after.tags).To(HaveKeyWithValue(taglib.TrackNumber, []string{"7/12"}))
 			Expect(after.tags).To(HaveKeyWithValue(taglib.Composer, []string{"Someone"}))
-			Expect(after.tags).To(HaveKeyWithValue("MY OWN TAG", before.tags["MY OWN TAG"]))
+			// WMA files cannot hold it in the first place
+			Expect(after.tags["MY OWN TAG"]).To(Equal(before.tags["MY OWN TAG"]))
 		},
 		Entry("MP3", "test.mp3"),
 		Entry("FLAC", "test.flac"),

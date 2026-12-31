@@ -211,7 +211,7 @@ func hashMP4(h hash.Hash, r io.ReaderAt, size int64) error {
 			if err != nil {
 				return err
 			}
-			length, header = int64(binary.BigEndian.Uint64(long)), 16 //nolint:gosec // checked below
+			length, header = int64(binary.BigEndian.Uint64(long)), 16
 		}
 		if length < header || length > size-pos {
 			return errLayout
@@ -252,7 +252,7 @@ func hashDSF(h hash.Hash, r io.ReaderAt, size int64) error {
 		if err != nil {
 			return err
 		}
-		length := int64(binary.LittleEndian.Uint64(chunk[4:])) //nolint:gosec // checked below
+		length := int64(binary.LittleEndian.Uint64(chunk[4:]))
 		if length < 12 || length > size-pos {
 			return errLayout
 		}
@@ -270,7 +270,7 @@ func hashASF(h hash.Hash, r io.ReaderAt, size int64) error {
 		if err != nil {
 			return err
 		}
-		length := int64(binary.LittleEndian.Uint64(object[16:])) //nolint:gosec // checked below
+		length := int64(binary.LittleEndian.Uint64(object[16:]))
 		if length < 24 || length > size-pos {
 			return errLayout
 		}

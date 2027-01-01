@@ -86,13 +86,14 @@ func Review(h *model.PlayHistory, verdicts model.SongVerdicts, opts Options) []I
 // isSettled reports whether new skips cannot reopen the verdict.
 func isSettled(v model.SongVerdict, opts Options) bool {
 	switch v.Verdict {
-	case model.VerdictKept:
-		return false // The user may still get tired of it
+	case model.VerdictDisliked:
+		return true
 	case model.VerdictTired:
 		return opts.Now.Before(RestUntil(v, opts.RestDays))
-	default:
-		return true
+	case model.VerdictKept:
+		return false // The user may still get tired of it
 	}
+	return true
 }
 
 // sameSessionGap is the longest silence between two songs that were skipped one after the other.

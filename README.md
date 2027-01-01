@@ -34,11 +34,10 @@ services:
     environment:
       ND_MUSICFOLDER: /nd/music
       ND_DATAFOLDER: /nd/data
-      # 每天凌晨 4 点备份数据库，留最近 7 份
+      # 每天备份数据库，留最近 7 份。容器里是 UTC 时间，20 点就是北京时间凌晨 4 点
       ND_BACKUP_PATH: /nd/backup
-      ND_BACKUP_SCHEDULE: "0 4 * * *"
+      ND_BACKUP_SCHEDULE: "0 20 * * *"
       ND_BACKUP_COUNT: 7
-      TZ: Asia/Shanghai
     volumes:
       - /srv/navidrome:/nd
 ```

@@ -571,6 +571,10 @@ func (p *phaseFolders) finalize(err error) error {
 	if err != nil {
 		return err
 	}
+	// Cancelling the scan stops the walk without an error, and it may still be updating lastUpdates
+	if err := p.ctx.Err(); err != nil {
+		return err
+	}
 	return p.ds.WithTxRetry(p.ctx, func(ctx context.Context, tx model.DataStore) error {
 		for _, job := range p.jobs {
 			// The folders left in lastUpdates were not found by the walk, so mark them as missing

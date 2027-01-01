@@ -32,7 +32,9 @@ func (r *songAudioHashRepository) Put(ctx context.Context, h *model.SongAudioHas
 
 // keptSongs leaves out smart playlists: they are filled from rules, not chosen by hand.
 const keptSongs SQL = `media_file.id in (
-	select item_id from annotation where item_type = 'media_file' and (starred or rating > 0)
+	select item_id from annotation where item_type = 'media_file' and (starred or rating > 0 or play_count > 0)
+	union select media_file_id from play_event
+	union select media_file_id from song_verdict
 	union select pt.media_file_id from playlist_tracks pt join playlist p on p.id = pt.playlist_id where coalesce(p.rules, '') = ''
 	union select media_file_id from song_label
 	union select media_file_id from song_upload where media_file_id is not null

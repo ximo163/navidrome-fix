@@ -436,7 +436,7 @@ func (r *mediaFileRepository) ReassignReferences(ctx context.Context, prevID, ne
 	if _, err := r.executeSQL(ctx, upd); err != nil {
 		return fmt.Errorf("reassigning playlist tracks: %w", err)
 	}
-	for _, table := range []SQL{"song_label", "play_event", "song_upload"} {
+	for _, table := range []SQL{"song_label", "play_event", "song_upload", "song_verdict"} {
 		// OR IGNORE: song_label is unique on (user_id, name, media_file_id)
 		refs := Expr("update or ignore "+table+" set media_file_id = ? where media_file_id = ?", newID, prevID)
 		if _, err := r.executeSQL(ctx, refs); err != nil {

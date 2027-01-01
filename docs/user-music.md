@@ -7,9 +7,10 @@
 | 位置 | 内容 |
 |---|---|
 | `core/songs` | 上传、改信息、文件管理、回收站，以及谁能做什么 |
+| `core/playstats` | 从播放记录猜是不喜欢还是听烦了。只做计算，不碰数据库 |
 | `core/audiohash` | 算音频部分的 MD5；`keeper.go` 在后台给留着的歌补算 |
 | `scanner/match_by_audio.go` | 扫描时按音频找回换了位置的歌 |
-| `server/nativeapi/songs.go`、`files.go`、`labels.go`、`play_stats.go` | 接口 |
+| `server/nativeapi/songs.go`、`files.go`、`labels.go`、`play_stats.go`、`verdicts.go` | 接口 |
 | `persistence/song_upload_repository.go` 等四个 | 上传记录、回收站、标签、播放记录 |
 | `db/migrations/20261230140000_add_user_music.sql` | 4 张新表，`library` 表加一列 `owner_id` |
 | `db/migrations/20261231120000_add_song_audio_hash.sql` | 每首留着的歌的 MD5 |
@@ -31,6 +32,13 @@
 
 **按音频认歌排在扫描器原有规则之前。** 原有规则靠标签和大小，没有标签、文件名和大小又都一样的歌在它看来是同一首，
 移动时收藏会互换。找不到相同音频的，记进 `audioNotFound`，不许原有规则再把它配给同格式的歌。
+
+**猜测在内存里算，不用 SQL。** 要看先后顺序（以前听完、后来才切）和相邻的几首歌，SQL 写不清楚。
+每次读出该用户的全部记录，一天听 50 首的话一年不到 2 万条。
+
+**播放过的歌也算留着的歌。** 否则没收藏的歌同时换了位置和标签后，播放记录就断了，会重新被猜成不喜欢。
+代价是第一次启动时，播放过的歌每首都要完整读一遍；只读一次，文件变了才重读。音乐放在网盘上、读取费流量的，
+可以把 `AudioHash.Enabled` 关掉。
 
 **时长只用来缩小范围。** 改标签后文件大小会变，不能用大小筛选。只有留着的歌不见了，才去读时长相差 1 秒以内的
 新文件，读过的结果存下来不再重读。
@@ -61,8 +69,14 @@
 | `AudioHash.Enabled` | `ND_AUDIOHASH_ENABLED` | `true` | 是否按音频认歌 |
 | `AudioHash.Interval` | `ND_AUDIOHASH_INTERVAL` | `1m` | 多久查一次要算的歌。`0` 表示不在后台算 |
 | `PlayStats.CompletedPercent` | `ND_PLAYSTATS_COMPLETEDPERCENT` | `90` | 听到百分之几算听完 |
-| `PlayStats.DislikeMinSkips` | `ND_PLAYSTATS_DISLIKEMINSKIPS` | `3` | 至少跳过几次才算不喜欢 |
+| `PlayStats.DislikeMinSkips` | `ND_PLAYSTATS_DISLIKEMINSKIPS` | `3` | 至少跳过几次才猜不喜欢 |
+| `PlayStats.DislikeMinDays` | `ND_PLAYSTATS_DISLIKEMINDAYS` | `3` | 至少在几个不同的日子跳过 |
 | `PlayStats.DislikeSkipPercent` | `ND_PLAYSTATS_DISLIKESKIPPERCENT` | `60` | 跳过占播放次数的百分比 |
+| `PlayStats.TiredMinPlays` | `ND_PLAYSTATS_TIREDMINPLAYS` | `5` | 听完几次算曾经喜欢 |
+| `PlayStats.TiredMinSkips` | `ND_PLAYSTATS_TIREDMINSKIPS` | `3` | 最近切几次算听烦了。看最近“这个数加 2”次播放 |
+| `PlayStats.SkipRunLength` | `ND_PLAYSTATS_SKIPRUNLENGTH` | `4` | 连着切几首算在找歌。`0` 表示不管 |
+| `PlayStats.RestDays` | `ND_PLAYSTATS_RESTDAYS` | `30` | 听烦了歇几天 |
+| `PlayStats.ReviewDays` | `ND_PLAYSTATS_REVIEWDAYS` | `7` | 最近几天切过的歌都列进待处理 |
 | `PlayStats.RepeatMinPlays` | `ND_PLAYSTATS_REPEATMINPLAYS` | `3` | 听完几次算反复听 |
 
 部署时注意：
@@ -101,8 +115,11 @@
 | `PUT /api/label` | 改名：`{"name": "a", "newName": "b"}` |
 | `DELETE /api/label?name=x` | 删除标签，不删歌 |
 | `POST /api/playevent` | 上报播放：`{"client": "Flint", "events": [{id, songId, startedAt, playedMs, ended, skipped}]}`。`id` 由客户端生成，重复发送只记一次，所以离线时可以攒着 |
-| `GET /api/playstats` | 汇总。可选 `from`、`to`（毫秒时间戳）、`utcOffset`（时区偏移，分钟） |
-| `GET /api/playstats/songs?kind=disliked` | 某一类的歌：`disliked`、`repeated`、`neverFinished`、`skipped`。可用 `minSkips`、`skipPercent`、`minPlays` 临时改标准 |
+| `GET /api/playstats/review` | 待处理的歌，刚切的在前：`[{guess, completions, earlierPlays, skips, skipDays, lastSkippedAt, song}]`。`guess` 是 `disliked`、`tired`、`unsure` 或空（只是最近切过）。可选 `utcOffset` |
+| `GET /api/verdict` | 我标过的歌：`[{verdict, createdAt, restUntil, song}]` |
+| `PUT /api/verdict` | 标记：`{"songIds": [...], "verdict": "disliked"}`，可用 `disliked`、`tired`、`kept`，空表示取消 |
+| `GET /api/playstats` | 汇总，`review` 是待处理的数量。可选 `from`、`to`（毫秒时间戳）、`utcOffset`（时区偏移，分钟） |
+| `GET /api/playstats/songs?kind=repeated` | 某一类的歌：`repeated`、`neverFinished`、`skipped`。可用 `minPlays` 临时改标准 |
 
 ## 测试与构建
 

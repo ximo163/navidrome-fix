@@ -210,10 +210,17 @@ type audioHashOptions struct {
 }
 
 type playStatsOptions struct {
-	CompletedPercent   int // How much of a song must be played to count as listened to the end
+	CompletedPercent int // How much of a song must be played to count as listened to the end
+	RepeatMinPlays   int
+	// See the options of core/playstats for the rest
 	DislikeMinSkips    int
+	DislikeMinDays     int
 	DislikeSkipPercent int
-	RepeatMinPlays     int
+	TiredMinPlays      int
+	TiredMinSkips      int
+	SkipRunLength      int
+	RestDays           int
+	ReviewDays         int
 }
 
 type transcodingOptions struct {
@@ -1228,6 +1235,12 @@ func setViperDefaults() {
 	viper.SetDefault("playstats.dislikeminskips", 3)
 	viper.SetDefault("playstats.dislikeskippercent", 60)
 	viper.SetDefault("playstats.repeatminplays", 3)
+	viper.SetDefault("playstats.dislikemindays", 3)
+	viper.SetDefault("playstats.tiredminplays", 5)
+	viper.SetDefault("playstats.tiredminskips", 3)
+	viper.SetDefault("playstats.skiprunlength", 4)
+	viper.SetDefault("playstats.restdays", 30)
+	viper.SetDefault("playstats.reviewdays", 7)
 	viper.SetDefault("enablesharing", true)
 	viper.SetDefault("shareurl", "")
 	viper.SetDefault("defaultshareexpiration", consts.DefaultShareExpiration)

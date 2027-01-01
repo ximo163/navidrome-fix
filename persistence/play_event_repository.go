@@ -6,6 +6,7 @@ import (
 
 	. "github.com/navidrome/navidrome/db/sqlb"
 	"github.com/navidrome/navidrome/model"
+	"github.com/navidrome/navidrome/utils/slice"
 )
 
 type playEventRepository struct {
@@ -50,12 +51,6 @@ func (r *playEventRepository) selectSongStats(ctx context.Context, kind model.Pl
 		GroupBy("play_event.media_file_id")
 
 	switch kind {
-	case model.PlayStatsDisliked:
-		// A star or a high rating is a stronger signal than skips
-		sel = sel.Where(Expr("not exists (select 1 from annotation a where a.user_id = play_event.user_id"+
-			" and a.item_type = 'media_file' and a.item_id = play_event.media_file_id and (a.starred or a.rating >= 4))")).
-			Having(Expr(eventSkips+" >= ? and "+eventSkips+" * 100 >= ? * "+eventPlays, max(filter.DislikeMinSkips, 1), filter.DislikeSkipPercent)).
-			OrderBy("cast("+eventSkips+" as real) / "+eventPlays+" desc", "skips desc")
 	case model.PlayStatsRepeated:
 		sel = sel.Having(Expr(eventCompletions+" >= ?", filter.RepeatMinPlays)).OrderBy("completions desc", "plays desc")
 	case model.PlayStatsNeverFinished:
@@ -74,6 +69,28 @@ func (r *playEventRepository) SongStats(ctx context.Context, kind model.PlayStat
 		return nil, err
 	}
 	return r.queryAll[[]model.SongPlayStats](ctx, sel.Offset(uint64(offset)).Limit(uint64(limit)))
+}
+
+func (r *playEventRepository) History(ctx context.Context) (*model.PlayHistory, error) {
+	sel := r.selectEvents(ctx, model.PlayStatsFilter{})
+	events, err := r.queryAll[[]model.PlayEvent](ctx, sel.
+		Columns("play_event.media_file_id", "play_event.started_at", "play_event.played_ms", "play_event.completed", "play_event.skipped").
+		OrderBy("play_event.started_at", "play_event.id"))
+	if err != nil {
+		return nil, fmt.Errorf("loading play events: %w", err)
+	}
+	songs, err := r.queryAll[[]model.PlayedSong](ctx, sel.
+		LeftJoin("annotation on annotation.item_id = media_file.id and annotation.item_type = 'media_file' and annotation.user_id = play_event.user_id").
+		Columns("play_event.media_file_id", "media_file.duration", "coalesce(annotation.play_count, 0) as play_count",
+			"coalesce(annotation.starred, false) as starred", "coalesce(annotation.rating, 0) as rating").
+		GroupBy("play_event.media_file_id"))
+	if err != nil {
+		return nil, fmt.Errorf("loading played songs: %w", err)
+	}
+	return &model.PlayHistory{
+		Events: events,
+		Songs:  slice.ToMap(songs, func(s model.PlayedSong) (string, model.PlayedSong) { return s.MediaFileID, s }),
+	}, nil
 }
 
 const maxTopArtists = 10

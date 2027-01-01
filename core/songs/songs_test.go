@@ -521,6 +521,32 @@ var _ = Describe("Service", func() {
 			Expect(album.Starred).To(BeTrue())
 		})
 
+		It("keeps the play history and the verdict of a song that was only played", func() {
+			put("Old/one.mp3", audio("One", "Artist", "Album"))
+			scanAll(false)
+			id := songAt(bob, "Old/one.mp3").ID
+			_, err := ds.PlayEvent().Record(bob, &model.PlayEvent{ID: "e1", MediaFileID: id, StartedAt: time.Now(), PlayedMs: 5000, Skipped: true})
+			Expect(err).ToNot(HaveOccurred())
+			Expect(audiohash.Update(GinkgoT().Context(), ds)).To(Succeed())
+
+			// Copied first, and judged in the new place before the old one was deleted
+			put("New/uno.mp3", audio("Uno", "Someone else", "Another album"))
+			scanAll(false)
+			Expect(ds.SongVerdict().Set(bob, model.VerdictTired, songAt(bob, "New/uno.mp3").ID)).To(Succeed())
+			remove("Old/one.mp3")
+			scanAll(false)
+
+			Expect(songAt(bob, "New/uno.mp3").ID).To(Equal(id))
+			history, err := ds.PlayEvent().History(bob)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(history.Events).To(HaveLen(1))
+			Expect(history.Events[0].MediaFileID).To(Equal(id))
+			verdicts, err := ds.SongVerdict().GetAll(bob)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(verdicts).To(HaveLen(1))
+			Expect(verdicts[0].MediaFileID).To(Equal(id))
+		})
+
 		It("only reads the audio of songs that somebody keeps", func() {
 			data := audio("One", "Artist", "Album")
 			put("a/one.mp3", withAudio(data, 1))

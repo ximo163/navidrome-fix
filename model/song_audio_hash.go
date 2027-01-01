@@ -36,7 +36,8 @@ type SongAudioHashRepository interface {
 	Get(ctx context.Context, mediaFileID string) (*SongAudioHash, error)
 	Put(ctx context.Context, h *SongAudioHash) error
 	// GetOutdated returns the songs that users keep and that have no hash of their current file. A song is
-	// kept when it, or its album, is starred or rated, or when it is in a playlist, labeled, or uploaded.
+	// kept when it, or its album, is starred or rated, or when it was played, is in a playlist, labeled,
+	// judged, or uploaded.
 	GetOutdated(ctx context.Context) (MediaFiles, error)
 	// GetMissing returns the hashes of the library's songs that lost their file, except those in the trash
 	GetMissing(ctx context.Context, libraryID int) (SongAudioHashes, error)

@@ -17,26 +17,48 @@ type PlayEvent struct {
 	Client      string    `db:"client"`
 }
 
+// scrobbleAfterMs is when a long song counts as played, if that is before half its length, as in ReportPlayback.
+const scrobbleAfterMs = 240_000
+
+// CountsAsPlay reports whether the event also adds to the regular play count.
+func (e PlayEvent) CountsAsPlay(durationMs int64) bool {
+	return e.PlayedMs >= min(durationMs/2, scrobbleAfterMs)
+}
+
+// PlayedSong is what the server knows about a song in the history, apart from its events.
+type PlayedSong struct {
+	MediaFileID string  `db:"media_file_id"`
+	Duration    float64 `db:"duration"`
+	PlayCount   int     `db:"play_count"`
+	Starred     bool    `db:"starred"`
+	Rating      int     `db:"rating"`
+}
+
+func (s PlayedSong) DurationMs() int64 {
+	return int64(s.Duration * 1000)
+}
+
+// PlayHistory is everything a user played, from the first event on.
+type PlayHistory struct {
+	Events []PlayEvent           // Oldest first, without ID, UserID and Client
+	Songs  map[string]PlayedSong // By MediaFileID
+}
+
 type PlayStatsKind string
 
 const (
-	PlayStatsDisliked      PlayStatsKind = "disliked"
 	PlayStatsRepeated      PlayStatsKind = "repeated"
 	PlayStatsNeverFinished PlayStatsKind = "neverFinished"
 	PlayStatsSkipped       PlayStatsKind = "skipped"
 )
 
-var PlayStatsKinds = []PlayStatsKind{PlayStatsDisliked, PlayStatsRepeated, PlayStatsNeverFinished, PlayStatsSkipped}
+var PlayStatsKinds = []PlayStatsKind{PlayStatsRepeated, PlayStatsNeverFinished, PlayStatsSkipped}
 
 type PlayStatsFilter struct {
 	From, To time.Time // Zero means no limit
 	// UTCOffset places the listening hours and days in the user's time zone
-	UTCOffset time.Duration
-	// A song is disliked when it was skipped at least this often...
-	DislikeMinSkips int
-	// ...and in at least this percentage of its plays
-	DislikeSkipPercent int
-	RepeatMinPlays     int
+	UTCOffset      time.Duration
+	RepeatMinPlays int
 }
 
 type SongPlayStats struct {
@@ -75,6 +97,8 @@ type PlaySummary struct {
 type PlayEventRepository interface {
 	// Record returns false when the event was already recorded
 	Record(ctx context.Context, e *PlayEvent) (bool, error)
+	// History returns what the user played, except for songs that they can no longer play
+	History(ctx context.Context) (*PlayHistory, error)
 	Summary(ctx context.Context, filter PlayStatsFilter) (*PlaySummary, error)
 	SongStats(ctx context.Context, kind PlayStatsKind, filter PlayStatsFilter, offset, limit int) ([]SongPlayStats, error)
 }

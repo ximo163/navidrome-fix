@@ -18,19 +18,25 @@ import (
 	"github.com/navidrome/navidrome/utils/slice"
 )
 
-// scrobbleAfterMs is when a long song counts as played, if that is before half its length, as in ReportPlayback.
-const scrobbleAfterMs = 240_000
-
 func (api *Router) addPlayStatsRoute(r chi.Router) {
 	r.Post("/playevent", api.recordPlayEvents)
 	r.Get("/playstats", func(w http.ResponseWriter, r *http.Request) {
-		summary, err := api.ds.PlayEvent().Summary(r.Context(), playStatsFilter(r))
+		summary, err := playSummary(r, api.ds)
 		respond(w, r, summary, err)
 	})
 	r.Get("/playstats/songs", func(w http.ResponseWriter, r *http.Request) {
 		stats, err := songPlayStats(r, api.ds)
 		respond(w, r, nonNil(stats), err)
 	})
+	r.Get("/playstats/review", func(w http.ResponseWriter, r *http.Request) {
+		entries, err := reviewEntries(r, api.ds)
+		respond(w, r, nonNil(entries), err)
+	})
+	r.Get("/verdict", func(w http.ResponseWriter, r *http.Request) {
+		entries, err := verdictEntries(r, api.ds)
+		respond(w, r, nonNil(entries), err)
+	})
+	r.Put("/verdict", setVerdict(api.ds))
 }
 
 type playEventRequest struct {
@@ -74,17 +80,17 @@ func (api *Router) recordPlayEvents(w http.ResponseWriter, r *http.Request) {
 		}
 		durationMs := int64(mf.Duration * 1000)
 		completed := e.Ended || (durationMs > 0 && e.PlayedMs*100 >= durationMs*int64(conf.Server().PlayStats.CompletedPercent))
-		startedAt := time.UnixMilli(e.StartedAt)
-		isNew, err := api.ds.PlayEvent().Record(ctx, &model.PlayEvent{
-			ID: e.ID, MediaFileID: mf.ID, StartedAt: startedAt, PlayedMs: e.PlayedMs,
+		event := &model.PlayEvent{
+			ID: e.ID, MediaFileID: mf.ID, StartedAt: time.UnixMilli(e.StartedAt), PlayedMs: e.PlayedMs,
 			Completed: completed, Skipped: e.Skipped && !completed, Client: client,
-		})
+		}
+		isNew, err := api.ds.PlayEvent().Record(ctx, event)
 		if err != nil {
 			respondError(w, r, err)
 			return
 		}
-		if isNew && e.PlayedMs >= min(durationMs/2, scrobbleAfterMs) {
-			plays = append(plays, scrobbler.Submission{TrackID: mf.ID, Timestamp: startedAt})
+		if isNew && event.CountsAsPlay(durationMs) {
+			plays = append(plays, scrobbler.Submission{TrackID: mf.ID, Timestamp: event.StartedAt})
 		}
 	}
 	respondNoContent(w, r, api.submitPlays(r, client, plays))
@@ -133,10 +139,8 @@ func playStatsFilter(r *http.Request) model.PlayStatsFilter {
 	p := req.Params(r)
 	options := conf.Server().PlayStats
 	filter := model.PlayStatsFilter{
-		UTCOffset:          time.Duration(p.IntOr("utcOffset", 0)) * time.Minute,
-		DislikeMinSkips:    p.IntOr("minSkips", options.DislikeMinSkips),
-		DislikeSkipPercent: p.IntOr("skipPercent", options.DislikeSkipPercent),
-		RepeatMinPlays:     p.IntOr("minPlays", options.RepeatMinPlays),
+		UTCOffset:      time.Duration(p.IntOr("utcOffset", 0)) * time.Minute,
+		RepeatMinPlays: p.IntOr("minPlays", options.RepeatMinPlays),
 	}
 	if from := p.Int64Or("from", 0); from > 0 {
 		filter.From = time.UnixMilli(from)

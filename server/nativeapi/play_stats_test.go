@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 	"github.com/navidrome/navidrome/core"
 	"github.com/navidrome/navidrome/core/auth"
 	"github.com/navidrome/navidrome/core/playlists"
+	"github.com/navidrome/navidrome/core/playstats"
 	"github.com/navidrome/navidrome/core/scrobbler"
 	"github.com/navidrome/navidrome/db"
 	"github.com/navidrome/navidrome/model"
@@ -149,16 +151,84 @@ var _ = Describe("Labels and play statistics", func() {
 
 		It("sorts songs into what the user likes and dislikes", func() {
 			Expect(songIDs(ana, "kind=repeated")).To(Equal([]string{"s1"}))
-			Expect(songIDs(ana, "kind=disliked")).To(Equal([]string{"s2"}))
 			Expect(songIDs(ana, "kind=skipped")).To(Equal([]string{"s2"}), "a skip near the end counts as a full play")
 			Expect(songIDs(ana, "kind=neverFinished")).To(Equal([]string{"s2", "s3"}))
-			Expect(songIDs(ana, "kind=disliked&minSkips=4")).To(BeEmpty())
 			Expect(songIDs(bob, "kind=repeated")).To(BeEmpty())
 		})
 
-		It("does not call a starred song disliked", func() {
-			Expect(ds.MediaFile().SetStar(request.WithUser(ctx, ana), true, "s2")).To(Succeed())
-			Expect(songIDs(ana, "kind=disliked")).To(BeEmpty())
+		Describe("review", func() {
+			reviews := func(user model.User) []reviewEntry {
+				GinkgoHelper()
+				var entries []reviewEntry
+				get(user, "/playstats/review", &entries)
+				return entries
+			}
+			verdicts := func(user model.User) []verdictEntry {
+				GinkgoHelper()
+				var entries []verdictEntry
+				get(user, "/verdict", &entries)
+				return entries
+			}
+			judge := func(user model.User, verdict string, ids ...string) int {
+				GinkgoHelper()
+				return call(user, http.MethodPut, "/verdict", map[string]any{"songIds": ids, "verdict": verdict}).Code
+			}
+			playOn := func(daysLater int, id, song string, playedMs int64, flag string) map[string]any {
+				e := play(id, song, playedMs, flag)
+				e["startedAt"] = startedAt.AddDate(0, 0, daysLater).UnixMilli()
+				return e
+			}
+
+			It("guesses why songs are skipped from the whole history, whatever the period", func() {
+				for day := range 6 {
+					send(ana, playOn(day-20, fmt.Sprint("full", day), "s1", 100_000, "ended"))
+				}
+				for day := range 3 {
+					send(ana,
+						playOn(day+1, fmt.Sprint("tired", day), "s1", 5_000, "skipped"),
+						playOn(day+1, fmt.Sprint("dislike", day), "s2", 5_000, "skipped"))
+				}
+				guesses := map[string]playstats.Guess{}
+				for _, e := range reviews(ana) {
+					Expect(e.Song.ID).To(Equal(e.MediaFileID))
+					guesses[e.Song.ID] = e.Guess
+				}
+				Expect(guesses).To(HaveKeyWithValue("s1", playstats.GuessTired))
+				Expect(guesses).To(HaveKeyWithValue("s2", playstats.GuessDisliked))
+
+				var sum playSummaryResponse
+				get(ana, "/playstats?from="+strconv.FormatInt(startedAt.AddDate(1, 0, 0).UnixMilli(), 10), &sum)
+				Expect(sum.Plays).To(BeZero())
+				Expect(sum.Review).To(Equal(len(guesses)))
+				Expect(reviews(bob)).To(BeEmpty())
+			})
+
+			It("keeps verdicts for each user apart, until they are taken back", func() {
+				Expect(judge(ana, "disliked", "s2")).To(Equal(http.StatusNoContent))
+				Expect(judge(ana, "tired", "s1", "s2", "s3")).To(Equal(http.StatusNoContent))
+				Expect(judge(ana, "disliked", "s2")).To(Equal(http.StatusNoContent))
+
+				got := map[string]model.Verdict{}
+				for _, v := range verdicts(ana) {
+					got[v.Song.ID] = v.Verdict
+					if v.Verdict == model.VerdictTired {
+						Expect(v.RestUntil.Sub(v.CreatedAt)).To(BeNumerically("~", 30*24*time.Hour, 2*time.Hour))
+					} else {
+						Expect(v.RestUntil).To(BeNil())
+					}
+				}
+				Expect(got).To(Equal(map[string]model.Verdict{"s1": "tired", "s2": "disliked", "s3": "tired"}))
+				Expect(reviews(ana)).To(BeEmpty())
+				Expect(verdicts(bob)).To(BeEmpty())
+
+				Expect(judge(ana, "", "s1", "s2", "s3")).To(Equal(http.StatusNoContent))
+				Expect(verdicts(ana)).To(BeEmpty())
+			})
+
+			It("refuses unknown verdicts and songs", func() {
+				Expect(judge(ana, "meh", "s1")).To(Equal(http.StatusBadRequest))
+				Expect(judge(ana, "tired", "nope")).To(Equal(http.StatusNotFound))
+			})
 		})
 
 		It("adds up the listening in the user's time zone", func() {
